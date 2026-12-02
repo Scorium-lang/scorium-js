@@ -1,4 +1,5 @@
 import { EvalError } from "./errors.ts";
+import { formatFloatPlain } from "./float-format.ts";
 
 /**
  * Scorium's eight value types (scorium-spec §2). `Int` is backed by
@@ -31,7 +32,7 @@ export function colorToHex8(c: Extract<Value, { kind: "color" }>): string {
   return `#${byte(c.r)}${byte(c.g)}${byte(c.b)}${byte(c.a)}`;
 }
 
+/** `1.5s`, `600ms`: the amount in plain decimal digits (never exponent notation, never clamped) plus the unit. */
 export function durationToString(d: Extract<Value, { kind: "duration" }>): string {
-  const amount = Number.isInteger(d.amount) ? String(d.amount) : String(d.amount);
-  return `${amount}${d.unit}`;
+  return `${formatFloatPlain(d.amount)}${d.unit}`;
 }

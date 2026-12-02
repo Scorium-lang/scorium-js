@@ -5,7 +5,8 @@ import type { Entry } from "./entry.ts";
 import { EvalError, ScoriumError } from "./errors.ts";
 import { parse } from "./parser.ts";
 import type { SourceFile, SourceSpan } from "./source.ts";
-import { makeInt, type Value } from "./value.ts";
+import { formatFloatPlain } from "./float-format.ts";
+import { durationToString, makeInt, type Value } from "./value.ts";
 
 export { EvalError };
 
@@ -629,7 +630,7 @@ function displayValue(v: Value): string {
     case "int":
       return v.value.toString();
     case "float":
-      return String(v.value);
+      return formatFloatPlain(v.value);
     case "bool":
       return String(v.value);
     case "nil":
@@ -639,7 +640,7 @@ function displayValue(v: Value): string {
     case "color":
       return v.a !== 255 ? `#${hex(v.r)}${hex(v.g)}${hex(v.b)}${hex(v.a)}` : `#${hex(v.r)}${hex(v.g)}${hex(v.b)}`;
     case "duration":
-      return `${v.amount}${v.unit}`;
+      return durationToString(v);
     case "list":
       return `[${v.value.map(displayValue).join(", ")}]`;
   }

@@ -1,4 +1,5 @@
 import type { Document, Expr, Item, StrLit } from "./ast.ts";
+import { formatFloatTagged } from "./float-format.ts";
 import { SCORIUM_LANGUAGE_VERSION } from "./version.ts";
 
 /** Stable, implementation-neutral syntax tree used by `scorium parse --json`. */
@@ -103,8 +104,5 @@ function portableExpr(expr: Expr): unknown {
 }
 
 function portableFloat(value: number): string {
-  if (Number.isNaN(value)) return "nan";
-  if (value === Infinity) return "inf";
-  if (value === -Infinity) return "-inf";
-  return String(value);
+  return formatFloatTagged(value);
 }

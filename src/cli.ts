@@ -23,6 +23,7 @@ import { ScoriumError } from "./errors.ts";
 import { format } from "./format.ts";
 import { parse } from "./parser.ts";
 import { portableAst } from "./portable.ts";
+import { formatFloatPlain, formatFloatTagged } from "./float-format.ts";
 import { colorToHex8, durationToString, type Value } from "./value.ts";
 import { SCORIUM_LANGUAGE_VERSION } from "./version.ts";
 import type { Entry } from "./entry.ts";
@@ -240,7 +241,7 @@ function valueToJson(value: Value): unknown {
     case "int":
       return { type: "int", value: value.value.toString() };
     case "float":
-      return { type: "float", value: formatFloat(value.value) };
+      return { type: "float", value: formatFloatTagged(value.value) };
     case "bool":
       return { type: "bool", value: value.value };
     case "nil":
@@ -254,14 +255,6 @@ function valueToJson(value: Value): unknown {
     case "list":
       return { type: "list", value: value.value.map(valueToJson) };
   }
-}
-
-/** Matches the fixed tokens `conformance/README.md`'s tagged-value encoding requires for non-finite floats. */
-function formatFloat(f: number): string {
-  if (Number.isNaN(f)) return "nan";
-  if (f === Infinity) return "inf";
-  if (f === -Infinity) return "-inf";
-  return String(f);
 }
 
 /**
@@ -324,7 +317,7 @@ function formatValue(value: Value): string {
     case "int":
       return value.value.toString();
     case "float":
-      return String(value.value);
+      return formatFloatPlain(value.value);
     case "bool":
       return String(value.value);
     case "nil":

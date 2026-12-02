@@ -181,3 +181,17 @@ test("`scorium --version` reports the real package version, not \"unknown\"", ()
   assert.equal(result.status, 0);
   assert.match(result.stdout.trim(), /^\d+\.\d+\.\d+$/);
 });
+
+test("`scorium eval --json` spells floats in plain digits and keeps -0", () => {
+  const dir = mkdtempSync(join(tmpdir(), "scorium-cli-"));
+  const file = join(dir, "floats.scor");
+  writeFileSync(file, "a = -0.0\nb = 1000000000000000000000.0\nc = 0.0000001\nd = 10000000000000000000000ms\n");
+  try {
+    const result = run(["eval", file, "--json"]);
+    assert.equal(result.status, 0);
+    const values = JSON.parse(result.stdout).value.map((entry: { value: { value: string } }) => entry.value.value);
+    assert.deepEqual(values, ["-0", "1000000000000000000000", "0.0000001", "10000000000000000000000ms"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -23,6 +23,10 @@ versions.
 
 ### Fixed
 
+- Float and duration values interpolated with `$name`, printed by the CLI,
+  and encoded by `eval --json`/`parse --json` use plain shortest decimal
+  digits, matching scorium-rs: `1e21` is `1000000000000000000000`, `1e-7`
+  is `0.0000001`, and `-0.0` keeps its sign as `-0`.
 - A bare `include p` path is the literal file name `p`, never the value of
   a variable named `p` (scorium-spec §1). A non-string path such as
   `include 1` is now a parse error.
