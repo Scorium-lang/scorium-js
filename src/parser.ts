@@ -181,7 +181,8 @@ class Parser {
       }
       case "return": {
         this.advance();
-        const stopsHere = ["newline", "eof", "end", "rbrace", "comment"] as TokenKind[];
+        // §1: `return` takes a value only from its own line; these tokens end it with no value (Nil).
+        const stopsHere = ["newline", "eof", "end", "else", "elseif", "rbrace", "comment"] as TokenKind[];
         const value = stopsHere.includes(this.peek().kind) ? null : this.parseExpr();
         return { type: "return", value };
       }

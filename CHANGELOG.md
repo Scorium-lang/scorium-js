@@ -23,6 +23,8 @@ versions.
 
 ### Fixed
 
+- A bare `return` directly before `else` or `elseif` returns Nil instead of
+  failing to parse.
 - Comments inside an expression, list or call (`x = 1 + --[[ c ]] 2`,
   `[1, -- c` on one line and `2]` on the next) are skipped instead of
   failing to parse; `fmt` drops them (scorium-spec §1, §4).
