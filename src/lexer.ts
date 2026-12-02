@@ -17,7 +17,26 @@ export { LexError };
  *   operator (`* / % == ~= < > <= >=`) is a `squeezed_operator` lex
  *   error when it has no whitespace on either side (`base*2`).
  */
-const DURATION_UNITS = ["ms", "s", "m"];
+const INT_RE = /^[0-9]+$/;
+const FLOAT_RE = /^[0-9]*\.[0-9]+$/;
+const DURATION_RE = /^([0-9]+(?:\.[0-9]+)?|\.[0-9]+)(ms|s|m)$/;
+
+/** Characters that always end a word: whitespace aside, these are scorium-rs's hard delimiters. */
+const HARD_DELIMS = "()[]{},\"'@=#";
+
+function isWordContinue(ch: string | undefined): boolean {
+  return ch !== undefined && !/\s/.test(ch) && !HARD_DELIMS.includes(ch);
+}
+
+/** The binary operator starting at `pos`, if any. `+`/`-` are absorbable into a word when squeezed; the rest are squeeze errors. */
+function operatorAt(src: string, pos: number): { text: string; len: number; absorbable: boolean } | null {
+  const c = src[pos];
+  const two = src.slice(pos, pos + 2);
+  if (two === "<=" || two === ">=" || two === "~=") return { text: two, len: 2, absorbable: false };
+  if (c === "+" || c === "-") return { text: c, len: 1, absorbable: true };
+  if (c === "*" || c === "/" || c === "%" || c === "<" || c === ">") return { text: c, len: 1, absorbable: false };
+  return null;
+}
 
 function isIdentStart(ch: string | undefined): boolean {
   return ch !== undefined && /[A-Za-z_]/.test(ch);
@@ -209,6 +228,7 @@ export class Lexer {
       this.pos++;
       return this.push("comma", {}, start);
     }
+    if (ch === "." && this.expectValue && isDigit(this.src[start + 1])) return this.lexNumber(start); // `.5`, `.5s` (§1 float)
     if (ch === ".") {
       this.pos++;
       return this.push("dot", {}, start);
@@ -219,7 +239,7 @@ export class Lexer {
     }
     if (ch === '"') return this.lexQuotedString(start);
     if (ch === "#" && this.expectValue) return this.lexColor(start);
-    if (isDigit(ch) || (ch === "." && isDigit(this.src[start + 1]))) return this.lexNumber(start);
+    if (isDigit(ch)) return this.lexNumber(start);
     if (this.expectValue && (isIdentStart(ch) || (ch === "$" && isIdentStart(this.src[start + 1])))) {
       return this.lexValueBareRun(start);
     }
@@ -375,26 +395,73 @@ export class Lexer {
     return this.push("color", { colorHex: hex.toUpperCase() }, start);
   }
 
+  /**
+   * A word starting with a digit (or `.digit`). The whole word is
+   * scanned first, the way scorium-rs scans words, and only then
+   * classified: an Int, a Float, or a duration if the complete word is
+   * one, otherwise a bare string (`1920x1080`, `10.0.0.1`, `2024-01-15`,
+   * `1st`, `1.5e3`). The word continues over identifier characters, `.`,
+   * `$name` interpolations, and `+`/`-` squeezed between two word
+   * characters; it ends at whitespace, a delimiter, `--`, or a spaced
+   * operator. Any other operator squeezed inside it (`1*2`) is a
+   * `squeezed_operator` error.
+   */
   private lexNumber(start: number): Token {
-    while (isDigit(this.src[this.pos])) this.pos++;
-    let isFloat = false;
-    if (this.src[this.pos] === "." && isDigit(this.src[this.pos + 1])) {
-      isFloat = true;
-      this.pos++;
-      while (isDigit(this.src[this.pos])) this.pos++;
-    }
-    const numText = this.src.slice(start, this.pos);
-
-    for (const unit of DURATION_UNITS) {
-      const after = this.pos + unit.length;
-      if (this.src.slice(this.pos, after) === unit && !isIdentContinue(this.src[after])) {
-        this.pos = after;
-        return this.push("duration", { durationAmount: Number(numText), durationUnit: unit }, start);
+    const parts: BarePart[] = [];
+    let lit = "";
+    let hasDollar = false;
+    for (;;) {
+      const ch = this.src[this.pos];
+      if (ch === undefined) break;
+      if (ch === "-" && this.src[this.pos + 1] === "-") break; // a `--` comment ends the word
+      const op = operatorAt(this.src, this.pos);
+      if (op) {
+        const after = this.src[this.pos + op.len];
+        const squeezedRight =
+          isWordContinue(after) && !(after === "-" && this.src[this.pos + op.len + 1] === "-");
+        if (!squeezedRight) break;
+        if (!op.absorbable) {
+          const suggestion = `${this.src.slice(start, this.pos)} ${op.text} ${this.src.slice(this.pos + op.len).match(/^[^\s,()[\]{}]*/)![0]}`;
+          this.fail(
+            `scorium::lex::squeezed_operator: operators in expressions require spaces around them; write "${suggestion}"`,
+            this.pos,
+            this.pos + op.len,
+          );
+        }
+        lit += ch;
+        this.pos++;
+        continue;
       }
+      if (ch === "$" && isIdentStart(this.src[this.pos + 1])) {
+        hasDollar = true;
+        if (lit) parts.push({ kind: "lit", text: lit });
+        lit = "";
+        this.pos++;
+        const nameStart = this.pos;
+        while (isIdentContinue(this.src[this.pos])) this.pos++;
+        parts.push({ kind: "interp", name: this.src.slice(nameStart, this.pos) });
+        continue;
+      }
+      if (isIdentContinue(ch) || ch === ".") {
+        lit += ch;
+        this.pos++;
+        continue;
+      }
+      break;
     }
+    if (lit) parts.push({ kind: "lit", text: lit });
+    if (hasDollar) return this.push("barestr", { bareParts: parts }, start);
 
-    if (isFloat) return this.push("float", { floatValue: Number(numText) }, start);
-    return this.push("int", { intValue: BigInt(numText) }, start);
+    const text = this.src.slice(start, this.pos);
+    if (INT_RE.test(text)) {
+      return this.push("int", { intValue: BigInt(text) }, start);
+    }
+    if (FLOAT_RE.test(text)) return this.push("float", { floatValue: Number(text) }, start);
+    const duration = DURATION_RE.exec(text);
+    if (duration) {
+      return this.push("duration", { durationAmount: Number(duration[1]), durationUnit: duration[2] }, start);
+    }
+    return this.push("barestr", { bareParts: [{ kind: "lit", text }] }, start);
   }
 
   /** Strict key/node-name identifier: letters/digits/`_`/`-` only -- no `+` embedding, no `$` interpolation (those are value-position `bare_str` extensions, §1). */

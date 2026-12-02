@@ -44,6 +44,15 @@ escape     ::= '\\' ( '"' | '\\' | 'n' | 't' | 'r' )
 
 Binary operators require whitespace on both sides.
 
+A word that starts with a digit (or `.` and a digit) is scanned as a whole
+before it is classified. It continues over identifier characters, `.`,
+`$name` interpolations, and a `+` or `-` squeezed between two word
+characters. If the complete word is an `int`, `float`, or `duration` it is
+that literal; otherwise it is a bare string: `1920x1080`, `10.0.0.1`,
+`2024-01-15`, `1st`, `1.5e3`, and also `1-2` and `1+2`. Write `1 - 2` for
+arithmetic. Any other operator squeezed inside the word (`1*2`, `1==2`) is
+`scorium::lex::squeezed_operator`.
+
 ## Documents and items
 
 ```ebnf

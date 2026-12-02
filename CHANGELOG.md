@@ -9,8 +9,17 @@ versions.
 
 ## [Unreleased]
 
+### Changed
+
+- A word that starts with a digit is scanned whole and is a bare string
+  unless the complete word is a number or duration, matching scorium-rs:
+  `2024-01-15`, `1920x1080`, `10.0.0.1` and `1.5e3` are strings. This also
+  means `1-2` is the string `"1-2"`, no longer the integer `-1`; write
+  `1 - 2` for arithmetic.
+
 ### Fixed
 
+- `.5` is the float `0.5` and `.5s` a duration (scorium-spec §1).
 - `script { }` bodies skip Lua strings, comments, and long brackets while
   balancing braces, so `local s = "}"` no longer ends the block early.
 
