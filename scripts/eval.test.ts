@@ -134,3 +134,21 @@ test("a NaN colour-method amount counts as 0", () => {
     { kind: "color", r: 255, g: 128, b: 0, a: 255 },
   ]);
 });
+
+test("$name interpolation sees host values", () => {
+  const [leaf] = evaluate(parse("x = v$version"), { hostValues: { version: { kind: "int", value: 3n } } });
+  assert.deepEqual(leaf?.kind === "leaf" ? leaf.value : null, { kind: "string", value: "v3" });
+});
+
+test("$name interpolation prefers locals and @-variables over host values", () => {
+  const entries = evaluate(parse("@a = at\nx = $a\nlocal b = loc\ny = $b"), {
+    hostValues: { a: { kind: "string", value: "host" }, b: { kind: "string", value: "host" } },
+  });
+  assert.deepEqual(
+    entries.map((e) => (e.kind === "leaf" ? e.value : null)),
+    [
+      { kind: "string", value: "at" },
+      { kind: "string", value: "loc" },
+    ],
+  );
+});

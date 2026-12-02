@@ -23,6 +23,8 @@ versions.
 
 ### Fixed
 
+- `$name` interpolation also finds host values registered through
+  `hostValues`, after locals and `@`-variables, as scorium-rs does.
 - `darken`, `lighten` and `alpha` treat a NaN amount as `0` instead of
   producing the colour `#NANNANNANFF`.
 - String `<`, `>`, `<=`, `>=` compare Unicode code points instead of UTF-16

@@ -617,8 +617,8 @@ function evalBareParts(parts: Array<{ kind: "lit"; text: string } | { kind: "int
       out += part.text;
       continue;
     }
-    const local = resolveLocal(ctx, part.name);
-    const bound = local !== undefined ? local : ctx.atVars.get(part.name);
+    // Locals, then `@`-variables, then host values (scorium-rs's scope lookup); no sibling leaves and no fallback.
+    const bound = resolveLocal(ctx, part.name) ?? ctx.atVars.get(part.name) ?? ctx.hostValues.get(part.name);
     if (bound === undefined) {
       throw new EvalError(`scorium::eval::undefined_interpolation: \`$${part.name}\` is not defined; define it first with \`@${part.name} = value\``);
     }
