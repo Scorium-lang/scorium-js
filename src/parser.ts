@@ -173,9 +173,20 @@ class Parser {
       case "fn":
         return this.parseFnDef();
       case "include": {
+        // §1: `include string_literal` -- a quoted or bare string, never an
+        // expression, so `include p` means the file "p" even if `p` is bound.
         this.advance();
-        const path = this.parsePrimary();
-        return { type: "include", path };
+        const tok = this.peek();
+        if (tok.kind === "string") {
+          this.advance();
+          return { type: "include", path: { type: "str", lit: { kind: "quoted", text: tok.stringValue! } } };
+        }
+        if (tok.kind === "barestr") {
+          this.advance();
+          return { type: "include", path: { type: "str", lit: { kind: "bare", parts: tok.bareParts! } } };
+        }
+        if (tok.kind === "eof") this.fail("scorium::parse::unexpected_eof: expected an include path", tok);
+        this.fail(`scorium::parse::unexpected_token: expected an include path, found ${tok.kind} (${JSON.stringify(tok.text)}) at offset ${tok.pos}`, tok);
       }
       case "script": {
         this.advance();

@@ -283,6 +283,10 @@ Function-call depth is bounded. The default maximum is 256 nested calls.
 include "theme.scor"
 ```
 
+The path is a quoted or bare string literal, never an expression:
+`include theme.scor` includes the file `theme.scor` even if `theme` is a
+variable. A bare path may interpolate `$name`.
+
 Relative paths resolve from the including file's directory. Includes share
 the evaluation environment, cycles are rejected, and the host may disable
 includes. By default, absolute paths, `..` traversal, and symlink escapes

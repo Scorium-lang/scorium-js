@@ -112,6 +112,8 @@ export class Lexer {
   private bracketDepth = 0;
   /** Set right after emitting a `script` token; the next `next()` call raw-captures the `{ ... }` body instead of tokenizing normally. */
   private pendingScriptBody = false;
+  /** Set right after emitting an `include` token; an unquoted path that follows is read as one bare word. */
+  private pendingIncludePath = false;
 
   constructor(src: string, sourceName = "<input>") {
     this.src = src;
@@ -171,6 +173,12 @@ export class Lexer {
     if (this.pos >= this.src.length) return this.push("eof", {}, start);
 
     const ch = this.src[start]!;
+    if (this.pendingIncludePath) {
+      this.pendingIncludePath = false;
+      const startsWord = isWordContinue(ch) && !(ch === "-" && this.src[start + 1] === "-") && operatorAt(this.src, start) === null;
+      // A digit-led path goes through lexNumber so `include 1` stays an Int (a parse error), as in scorium-rs.
+      if (startsWord && !isDigit(ch)) return this.lexIncludePath(start);
+    }
 
     if (ch === "\n") {
       this.pos++;
@@ -408,6 +416,41 @@ export class Lexer {
    * `squeezed_operator` error.
    */
   private lexNumber(start: number): Token {
+    const { parts, hasDollar } = this.scanWord(start);
+    if (hasDollar) return this.push("barestr", { bareParts: parts }, start);
+
+    const text = this.src.slice(start, this.pos);
+    if (INT_RE.test(text)) {
+      const value = BigInt(text);
+      if (value > I64_MAX) {
+        this.fail(
+          `scorium::lex::integer_out_of_range: integer literal ${text} is outside the 64-bit signed integer range`,
+          start,
+          this.pos,
+        );
+      }
+      return this.push("int", { intValue: value }, start);
+    }
+    if (FLOAT_RE.test(text)) return this.push("float", { floatValue: Number(text) }, start);
+    const duration = DURATION_RE.exec(text);
+    if (duration) {
+      return this.push("duration", { durationAmount: Number(duration[1]), durationUnit: duration[2] }, start);
+    }
+    return this.push("barestr", { bareParts: [{ kind: "lit", text }] }, start);
+  }
+
+  /**
+   * A bare `include` path (`include base.scor`): one whole word, always
+   * a string literal, never a variable reference (scorium-spec §1
+   * `include ::= 'include' string_literal`). `$name` still interpolates.
+   */
+  private lexIncludePath(start: number): Token {
+    const { parts } = this.scanWord(start);
+    return this.push("barestr", { bareParts: parts }, start);
+  }
+
+  /** Scans one word from `start` (see `lexNumber`), returning its literal/interpolation parts. */
+  private scanWord(start: number): { parts: BarePart[]; hasDollar: boolean } {
     const parts: BarePart[] = [];
     let lit = "";
     let hasDollar = false;
@@ -451,26 +494,7 @@ export class Lexer {
       break;
     }
     if (lit) parts.push({ kind: "lit", text: lit });
-    if (hasDollar) return this.push("barestr", { bareParts: parts }, start);
-
-    const text = this.src.slice(start, this.pos);
-    if (INT_RE.test(text)) {
-      const value = BigInt(text);
-      if (value > I64_MAX) {
-        this.fail(
-          `scorium::lex::integer_out_of_range: integer literal ${text} is outside the 64-bit signed integer range`,
-          start,
-          this.pos,
-        );
-      }
-      return this.push("int", { intValue: value }, start);
-    }
-    if (FLOAT_RE.test(text)) return this.push("float", { floatValue: Number(text) }, start);
-    const duration = DURATION_RE.exec(text);
-    if (duration) {
-      return this.push("duration", { durationAmount: Number(duration[1]), durationUnit: duration[2] }, start);
-    }
-    return this.push("barestr", { bareParts: [{ kind: "lit", text }] }, start);
+    return { parts, hasDollar };
   }
 
   /** Strict key/node-name identifier: letters/digits/`_`/`-` only -- no `+` embedding, no `$` interpolation (those are value-position `bare_str` extensions, §1). */
@@ -547,7 +571,10 @@ export class Lexer {
     if (text === "local") return this.push("local", {}, start);
     if (text === "return") return this.push("return", {}, start);
     if (text === "fn") return this.push("fn", {}, start);
-    if (text === "include") return this.push("include", {}, start);
+    if (text === "include") {
+      this.pendingIncludePath = true;
+      return this.push("include", {}, start);
+    }
     if (text === "script") {
       this.pendingScriptBody = true;
       return this.push("script", {}, start);

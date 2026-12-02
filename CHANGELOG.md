@@ -23,6 +23,9 @@ versions.
 
 ### Fixed
 
+- A bare `include p` path is the literal file name `p`, never the value of
+  a variable named `p` (scorium-spec §1). A non-string path such as
+  `include 1` is now a parse error.
 - `.5` is the float `0.5` and `.5s` a duration (scorium-spec §1).
 - `script { }` bodies skip Lua strings, comments, and long brackets while
   balancing braces, so `local s = "}"` no longer ends the block early.
