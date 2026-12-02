@@ -75,3 +75,7 @@ test("fmt keeps a blank line before end-of-document comments", () => {
   assertStable("x = 1\n\n# tail\n", "x = 1\n\n# tail\n");
   assertStable("x = 1\n# tail\n", "x = 1\n# tail\n");
 });
+
+test("fmt writes colour literals in upper case and keeps their alpha digits", () => {
+  assert.equal(format(parse("a = #abcdef\nb = #abcdef80\n")), "a = #ABCDEF\nb = #ABCDEF80\n");
+});
