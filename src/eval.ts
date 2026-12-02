@@ -594,7 +594,9 @@ function callMethod(base: Value, field: string, args: Value[]): Value {
   if (amount === undefined) {
     throw new EvalError(`scorium::eval::type_error: color.${field}() expects a number, found ${args[0]!.kind}`);
   }
-  const clamped = Math.min(1, Math.max(0, amount));
+  // A NaN amount counts as 0, as in scorium-rs (it would otherwise survive
+  // the clamp and turn every channel into NaN).
+  const clamped = Number.isNaN(amount) ? 0 : Math.min(1, Math.max(0, amount));
   const round = (n: number) => Math.round(n);
   if (field === "darken") {
     const scale = 1 - clamped;

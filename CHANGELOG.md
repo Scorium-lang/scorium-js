@@ -23,6 +23,8 @@ versions.
 
 ### Fixed
 
+- `darken`, `lighten` and `alpha` treat a NaN amount as `0` instead of
+  producing the colour `#NANNANNANFF`.
 - String `<`, `>`, `<=`, `>=` compare Unicode code points instead of UTF-16
   code units, so characters outside the Basic Multilingual Plane sort as in
   every other implementation.

@@ -122,3 +122,15 @@ test("string ordering compares Unicode code points, not UTF-16 units", () => {
   assert.deepEqual(value('x = "b" > "abc"'), { kind: "bool", value: true });
   assert.deepEqual(value('x = "😀" <= "😀"'), { kind: "bool", value: true });
 });
+
+test("a NaN colour-method amount counts as 0", () => {
+  const entries = evaluate(
+    // A float literal past f64's range is Infinity; Infinity - Infinity is NaN.
+    parse(`@inf = 1${"0".repeat(310)}.0\n@nan = inf - inf\n@p = #FF8000\nc = p.darken(nan)\nd = p.alpha(nan)\ne = p.lighten(nan)`),
+  ).map((entry) => (entry.kind === "leaf" ? entry.value : null));
+  assert.deepEqual(entries, [
+    { kind: "color", r: 255, g: 128, b: 0, a: 255 },
+    { kind: "color", r: 255, g: 128, b: 0, a: 0 },
+    { kind: "color", r: 255, g: 128, b: 0, a: 255 },
+  ]);
+});
