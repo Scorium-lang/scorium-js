@@ -112,6 +112,8 @@ interface EvalCtx {
   atVars: Map<string, Value>;
   /** Locals/params/loop-vars: a stack of block scopes, innermost last. */
   locals: Frame[];
+  /** `locals.length` at the entry of each currently open node body, innermost last: a reassignment boundary (scorium-spec §1). */
+  nodeBoundaries: number[];
   /** `fn` definitions: one flat scope (scorium-rust's own model is flat too). */
   functions: Map<string, FnDef>;
   hostFunctions: Map<string, HostFunction>;
@@ -150,6 +152,7 @@ export function evaluate(doc: Document, options: EvalOptions = {}): Entry[] {
     source: doc.source ?? { name: "<input>", text: "" },
     atVars: new Map(),
     locals: [new Map()],
+    nodeBoundaries: [],
     functions: new Map(),
     hostFunctions: new Map(Object.entries(options.hostFunctions ?? {})),
     hostValues: new Map(Object.entries(options.hostValues ?? {})),
@@ -219,9 +222,17 @@ function isBound(ctx: EvalCtx, name: string): boolean {
   );
 }
 
-/** §1's leaf-reassignment rule: only a `local` binding is updated in place; a param/loop-var binding of the same name is NOT reassigned (the leaf still emits). Stops at the first (innermost) match either way -- lexical shadowing. */
+/**
+ * §1's leaf-reassignment rule: only a `local` binding is updated in place;
+ * a param/loop-var binding of the same name is NOT reassigned (the leaf
+ * still emits). Stops at the first (innermost) match either way --
+ * lexical shadowing. Inside a node body only frames opened within that
+ * body are searched, so `server { port = port }` emits a `port` leaf even
+ * when an outer `local port` exists.
+ */
 function setLocalIfExists(ctx: EvalCtx, name: string, value: Value): boolean {
-  for (let idx = ctx.locals.length - 1; idx >= 0; idx--) {
+  const boundary = ctx.nodeBoundaries[ctx.nodeBoundaries.length - 1] ?? 0;
+  for (let idx = ctx.locals.length - 1; idx >= boundary; idx--) {
     const binding = ctx.locals[idx]!.get(name);
     if (binding) {
       if (!binding.reassignable) return false;
@@ -261,7 +272,13 @@ function evalItemInner(item: Item, ctx: EvalCtx): Flow {
     case "node": {
       const header = item.header === null ? null : item.header.text;
       const children: Entry[] = [];
-      const flow = evalBlockScoped(item.body, { ...ctx, sink: children });
+      ctx.nodeBoundaries.push(ctx.locals.length);
+      let flow: Flow;
+      try {
+        flow = evalBlockScoped(item.body, { ...ctx, sink: children });
+      } finally {
+        ctx.nodeBoundaries.pop();
+      }
       if (flow.kind === "return") return flow;
       ctx.sink.push({ kind: "node", name: item.name, header, children, span: item.span });
       return NORMAL;

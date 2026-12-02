@@ -23,6 +23,9 @@ versions.
 
 ### Fixed
 
+- `key = value` inside a node body reassigns only a `local` declared in that
+  same body. A local from outside the node is no longer silently updated;
+  the item emits a leaf, as in scorium-rs and scorium-spec §1.
 - A `for` loop whose start, stop and step are all Int steps in exact
   integers, so values above 2^53 are visited exactly, and it ends instead
   of raising `arithmetic_overflow` when the next value would leave the

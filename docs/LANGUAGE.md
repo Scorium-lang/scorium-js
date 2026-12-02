@@ -156,7 +156,10 @@ i = i + 1
 ```
 
 The second line updates the existing local instead of emitting a leaf.
-Function parameters and loop variables are not reassignable this way.
+Function parameters and loop variables are not reassignable this way. A node
+body is a boundary: inside it, only locals declared in that same body are
+reassigned, so `server { port = port }` emits a `port` leaf even when an
+outer `local port` exists.
 
 ## 4. Expressions
 
