@@ -188,3 +188,20 @@ test("a for loop with a Float bound still yields Int for whole values", () => {
     { kind: "int", value: 2n },
   ]);
 });
+
+test("a host function returning null or undefined is a type error", () => {
+  for (const result of [null, undefined]) {
+    const hostFunctions = { f: () => result as never };
+    for (const src of ["x = f()", "f()"]) {
+      assert.throws(
+        () => evaluate(parse(src), { hostFunctions }),
+        (error) => error instanceof EvalError && error.code === "scorium::eval::type_error",
+      );
+    }
+  }
+});
+
+test("a host function may return nil explicitly", () => {
+  const [leaf] = evaluate(parse("x = f()"), { hostFunctions: { f: () => ({ kind: "nil" }) } });
+  assert.deepEqual(leaf?.kind === "leaf" ? leaf.value : null, { kind: "nil" });
+});

@@ -387,12 +387,7 @@ function execCallStmt(expr: Expr, span: SourceSpan | undefined, ctx: EvalCtx): v
     const hostFn = ctx.hostFunctions.get(expr.callee.name);
     if (hostFn) {
       const args = expr.args.map((a) => evalExpr(a, ctx));
-      let result: Value;
-      try {
-        result = hostFn(args);
-      } catch (err) {
-        throw new EvalError(`scorium::eval::type_error: ${err instanceof Error ? err.message : String(err)}`);
-      }
+      const result = callHost(expr.callee.name, hostFn, args);
       ctx.sink.push({ kind: "hostCall", name: expr.callee.name, args, result, span });
       return;
     }
@@ -636,12 +631,7 @@ function evalCall(callee: Expr, argExprs: Expr[], ctx: EvalCtx): Value {
     // map first, falling back to the host registry.
     const hostFn = ctx.hostFunctions.get(callee.name);
     if (hostFn) {
-      const argValues = argExprs.map((a) => evalExpr(a, ctx));
-      try {
-        return hostFn(argValues);
-      } catch (err) {
-        throw new EvalError(`scorium::eval::type_error: ${err instanceof Error ? err.message : String(err)}`);
-      }
+      return callHost(callee.name, hostFn, argExprs.map((a) => evalExpr(a, ctx)));
     }
     throw new EvalError(`scorium::eval::unknown_function: unknown function \`${callee.name}\``);
   }
@@ -666,6 +656,25 @@ function evalCall(callee: Expr, argExprs: Expr[], ctx: EvalCtx): Value {
     ctx.locals.pop();
     ctx.budget.callDepth--;
   }
+}
+
+/**
+ * Calls a host function. A throw becomes `scorium::eval::type_error`
+ * (scorium-rs's `Result<Value, String>` contract), and so does a result
+ * of `null` or `undefined` (scorium-spec §6): a host function must return
+ * a Scorium value, `{ kind: "nil" }` included.
+ */
+function callHost(name: string, hostFn: HostFunction, args: Value[]): Value {
+  let result: Value | null | undefined;
+  try {
+    result = hostFn(args);
+  } catch (err) {
+    throw new EvalError(`scorium::eval::type_error: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (result === null || result === undefined) {
+    throw new EvalError(`scorium::eval::type_error: host function \`${name}\` returned ${String(result)}, not a Scorium value`);
+  }
+  return result;
 }
 
 const COLOR_METHODS = new Set(["darken", "lighten", "alpha"]);

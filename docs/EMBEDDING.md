@@ -153,7 +153,8 @@ const entries = evaluate(
 
 Scorium `fn` definitions take priority over same-named host functions.
 Exceptions thrown by a host function are wrapped as
-`scorium::eval::type_error`.
+`scorium::eval::type_error`. Returning `null` or `undefined` is also a
+`type_error`; return `{ kind: "nil" }` for no value.
 
 Every host function is a capability granted to the configuration. Prefer
 pure functions, validate arguments, and do not expose process, network,

@@ -23,6 +23,9 @@ versions.
 
 ### Fixed
 
+- A host function that returns `null` or `undefined` raises
+  `scorium::eval::type_error` instead of leaking a non-value into the
+  evaluated tree. Return `{ kind: "nil" }` for no value.
 - Diagnostics from included files name the file as it was written relative
   to the entry document (no longer its absolute path), errors inside a `fn`
   defined in an included file point at that file instead of the caller's,
