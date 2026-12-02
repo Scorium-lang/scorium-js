@@ -242,11 +242,11 @@ export class Lexer {
 
   /**
    * `script { raw_lua_text }` -- captured verbatim from raw source
-   * (never tokenized as Scorium, never reformatted; scorium-spec §1),
-   * by naive brace-depth counting. Known limitation, not exercised by
-   * any fixture: this doesn't understand Lua's own string/comment
-   * syntax, so a `{`/`}` inside a Lua string or comment would miscount
-   * -- scorium-rust's own lexer is more careful here.
+   * (never tokenized as Scorium, never reformatted; scorium-spec §1).
+   * Braces are balanced while skipping Lua short strings (`"..."`,
+   * `'...'`), line comments, and long-bracket strings/comments
+   * (`[[...]]`, `--[==[...]==]`), so a `}` inside any of those never
+   * closes the block early. Mirrors scorium-rs's `scan_script_body`.
    */
   private lexScriptBody(): Token {
     while (/\s/.test(this.src[this.pos] ?? "")) this.pos++;
@@ -260,16 +260,65 @@ export class Lexer {
     this.pos++;
     const bodyStart = this.pos;
     let depth = 1;
-    while (this.pos < this.src.length && depth > 0) {
+    while (this.pos < this.src.length) {
       const ch = this.src[this.pos];
-      if (ch === "{") depth++;
-      else if (ch === "}") depth--;
-      if (depth > 0) this.pos++;
+      if (ch === '"' || ch === "'") {
+        this.skipLuaShortString();
+      } else if (ch === "-" && this.src[this.pos + 1] === "-") {
+        const commentStart = this.pos;
+        this.pos += 2;
+        const bracket = this.luaLongBracketAt(this.pos);
+        if (bracket) this.skipLuaLongBracket(bracket, commentStart);
+        else while (this.pos < this.src.length && this.src[this.pos] !== "\n") this.pos++;
+      } else if (ch === "[") {
+        const bracket = this.luaLongBracketAt(this.pos);
+        if (bracket) this.skipLuaLongBracket(bracket, this.pos);
+        else this.pos++;
+      } else if (ch === "{") {
+        depth++;
+        this.pos++;
+      } else if (ch === "}") {
+        depth--;
+        if (depth === 0) {
+          const raw = this.src.slice(bodyStart, this.pos);
+          this.pos++; // consume the closing '}'
+          return this.push("rawscript", { scriptRaw: raw }, start);
+        }
+        this.pos++;
+      } else {
+        this.pos++;
+      }
     }
-    if (depth !== 0) this.fail("scorium::parse::unexpected_eof: unterminated script block", start, this.pos);
-    const raw = this.src.slice(bodyStart, this.pos);
-    this.pos++; // consume the closing '}'
-    return this.push("rawscript", { scriptRaw: raw }, start);
+    this.fail("scorium::parse::unexpected_eof: unterminated script block", start, this.pos);
+  }
+
+  /** Skips a Lua `"..."` or `'...'` string, honoring backslash escapes. An unterminated one runs to EOF. */
+  private skipLuaShortString(): void {
+    const quote = this.src[this.pos];
+    this.pos++;
+    while (this.pos < this.src.length) {
+      const c = this.src[this.pos++];
+      if (c === "\\") this.pos++;
+      else if (c === quote) return;
+    }
+  }
+
+  /** The `=` count and opener length of a Lua long bracket (`[[`, `[=[`, ...) starting at `pos`, if any. */
+  private luaLongBracketAt(pos: number): { equals: number; openerLen: number } | null {
+    if (this.src[pos] !== "[") return null;
+    let cursor = pos + 1;
+    while (this.src[cursor] === "=") cursor++;
+    if (this.src[cursor] !== "[") return null;
+    return { equals: cursor - pos - 1, openerLen: cursor + 1 - pos };
+  }
+
+  private skipLuaLongBracket(bracket: { equals: number; openerLen: number }, start: number): void {
+    const closer = "]" + "=".repeat(bracket.equals) + "]";
+    const close = this.src.indexOf(closer, this.pos + bracket.openerLen);
+    if (close === -1) {
+      this.fail("scorium::parse::unexpected_eof: unterminated Lua long bracket in a script block", start, this.src.length);
+    }
+    this.pos = close + closer.length;
   }
 
   private lexBlockComment(start: number): Token {

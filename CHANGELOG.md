@@ -9,6 +9,11 @@ versions.
 
 ## [Unreleased]
 
+### Fixed
+
+- `script { }` bodies skip Lua strings, comments, and long brackets while
+  balancing braces, so `local s = "}"` no longer ends the block early.
+
 ## [0.9.6] - 2026-08-31
 
 ### Added
