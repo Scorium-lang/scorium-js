@@ -1,5 +1,5 @@
 import { readFileSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { BinOp, Document, Expr, FnDef, Item, UnOp } from "./ast.ts";
 import type { Entry } from "./entry.ts";
 import { EvalError, ScoriumError } from "./errors.ts";
@@ -115,8 +115,8 @@ interface EvalCtx {
   locals: Frame[];
   /** `locals.length` at the entry of each currently open node body, innermost last: a reassignment boundary (scorium-spec §1). */
   nodeBoundaries: number[];
-  /** `fn` definitions: one flat scope (scorium-rust's own model is flat too). */
-  functions: Map<string, FnDef>;
+  /** `fn` definitions: one flat scope (scorium-rust's own model is flat too), each with the source file it was defined in so errors in its body point at that file. */
+  functions: Map<string, { def: FnDef; source: SourceFile }>;
   hostFunctions: Map<string, HostFunction>;
   /** Identifier resolution step 4 (scorium-spec §1). */
   hostValues: Map<string, Value>;
@@ -288,7 +288,7 @@ function evalItemInner(item: Item, ctx: EvalCtx): Flow {
       return NORMAL;
     }
     case "fndef":
-      ctx.functions.set(item.name, item);
+      ctx.functions.set(item.name, { def: item, source: ctx.source });
       return NORMAL;
     case "script":
       // Explicit-error requirement (scorium-spec §1/§5): a build that
@@ -455,6 +455,13 @@ function isWithin(child: string, root: string): boolean {
   return child.startsWith(root.endsWith(sep) ? root : root + sep);
 }
 
+/** `include_parse`, located at the syntax error inside the included file (tooling contract: a diagnostic's source is the file where the problem originated). */
+function includeParseError(pathStr: string, err: unknown, source: SourceFile): EvalError {
+  const error = new EvalError(`scorium::eval::include_parse: include \`${pathStr}\` failed to parse: ${(err as Error).message}`);
+  if (err instanceof ScoriumError && err.span) error.attachContext({ source, span: err.span });
+  return error;
+}
+
 function execIncludeViaResolver(resolver: IncludeResolver, pathStr: string, ctx: EvalCtx, span?: SourceSpan): Flow {
   if (!ctx.includePolicy.enabled) {
     throw new EvalError("scorium::eval::includes_disabled: `include` is disabled by the host application");
@@ -479,7 +486,7 @@ function execIncludeViaResolver(resolver: IncludeResolver, pathStr: string, ctx:
   try {
     includedDoc = parse(content, { sourceName: resolved.key });
   } catch (err) {
-    throw new EvalError(`scorium::eval::include_parse: include \`${pathStr}\` failed to parse: ${(err as Error).message}`);
+    throw includeParseError(pathStr, err, { name: resolved.key, text: content });
   }
   ctx.sink.push({ kind: "include", path: pathStr, span });
   const childCtx: EvalCtx = {
@@ -496,6 +503,9 @@ function execInclude(pathStr: string, ctx: EvalCtx, span?: SourceSpan): Flow {
     return execIncludeViaResolver(ctx.includeResolver, pathStr, ctx, span);
   }
   const resolved = checkIncludePath(pathStr, ctx);
+  // Diagnostics name the file the way the user did (relative to the entry's directory when that was
+  // relative), not by its absolute path, as scorium-rs does. `resolved` is the absolute path for I/O.
+  const displayPath = join(ctx.baseDir, pathStr);
   let canonical: string;
   try {
     canonical = realpathSync(resolved);
@@ -514,15 +524,15 @@ function execInclude(pathStr: string, ctx: EvalCtx, span?: SourceSpan): Flow {
   }
   let includedDoc: Document;
   try {
-    includedDoc = parse(content, { sourceName: resolved });
+    includedDoc = parse(content, { sourceName: displayPath });
   } catch (err) {
-    throw new EvalError(`scorium::eval::include_parse: include \`${pathStr}\` failed to parse: ${(err as Error).message}`);
+    throw includeParseError(pathStr, err, { name: displayPath, text: content });
   }
   ctx.sink.push({ kind: "include", path: pathStr, span });
   const childCtx: EvalCtx = {
     ...ctx,
-    source: includedDoc.source ?? { name: resolved, text: content },
-    baseDir: dirname(resolved),
+    source: includedDoc.source ?? { name: displayPath, text: content },
+    baseDir: dirname(displayPath),
     includeStack: [...ctx.includeStack, canonical],
   };
   // Shares sink/variables/functions by reference and propagates `return`
@@ -619,8 +629,8 @@ function evalCall(callee: Expr, argExprs: Expr[], ctx: EvalCtx): Value {
   if (callee.type !== "ident") {
     throw new EvalError("scorium::eval::type_error: this expression is not callable");
   }
-  const fn = ctx.functions.get(callee.name);
-  if (!fn) {
+  const defined = ctx.functions.get(callee.name);
+  if (!defined) {
     // A Scorium `fn` of the same name takes priority over a host
     // function -- matches scorium-rust checking its own `functions`
     // map first, falling back to the host registry.
@@ -635,6 +645,7 @@ function evalCall(callee: Expr, argExprs: Expr[], ctx: EvalCtx): Value {
     }
     throw new EvalError(`scorium::eval::unknown_function: unknown function \`${callee.name}\``);
   }
+  const fn = defined.def;
   const argValues = argExprs.map((a) => evalExpr(a, ctx));
   const frame: Frame = new Map();
   fn.params.forEach((p, i) => frame.set(p, { value: argValues[i] ?? NIL, reassignable: false }));
@@ -647,8 +658,9 @@ function evalCall(callee: Expr, argExprs: Expr[], ctx: EvalCtx): Value {
   }
   ctx.locals.push(frame);
   try {
-    // entries the body produces land in the caller's current ctx.sink, same as a for/while body would
-    const flow = evalItems(fn.body, ctx);
+    // entries the body produces land in the caller's current ctx.sink, same as a for/while body would;
+    // errors inside the body point at the file the fn was defined in
+    const flow = evalItems(fn.body, defined.source === ctx.source ? ctx : { ...ctx, source: defined.source });
     return flow.kind === "return" ? flow.value : NIL;
   } finally {
     ctx.locals.pop();

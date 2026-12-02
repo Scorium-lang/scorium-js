@@ -195,3 +195,44 @@ test("`scorium eval --json` spells floats in plain digits and keeps -0", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+function runIn(cwd: string, args: string[]): { status: number; stdout: string } {
+  try {
+    return { status: 0, stdout: execFileSync(process.execPath, [CLI, ...args], { encoding: "utf8", cwd }) };
+  } catch (error) {
+    const e = error as { status: number | null; stdout: string };
+    return { status: e.status ?? 1, stdout: e.stdout };
+  }
+}
+
+test("`scorium check --json` names the included file where an error originated, as written", () => {
+  const dir = mkdtempSync(join(tmpdir(), "scorium-cli-"));
+  writeFileSync(join(dir, "main.scor"), 'a = 1\ninclude "bad.scor"\n');
+  writeFileSync(join(dir, "bad.scor"), "y = 2\nx = 1 / 0\n");
+  writeFileSync(join(dir, "fn.scor"), 'include "lib.scor"\nz = f()\n');
+  writeFileSync(join(dir, "lib.scor"), "fn f() {\n    q = 1 / 0\n}\n");
+  writeFileSync(join(dir, "parse.scor"), 'include "broken.scor"\n');
+  writeFileSync(join(dir, "broken.scor"), "ok = 1\ny = (\n");
+  try {
+    const diagnostic = (file: string) => {
+      const result = runIn(dir, ["check", file, "--json"]);
+      assert.equal(result.status, 1);
+      return JSON.parse(result.stdout).diagnostics[0];
+    };
+    const evalError = diagnostic("main.scor");
+    assert.equal(evalError.code, "scorium::eval::division_by_zero");
+    assert.equal(evalError.source, "bad.scor");
+    assert.equal(evalError.range.start.line, 1);
+
+    const fnError = diagnostic("fn.scor");
+    assert.equal(fnError.source, "lib.scor");
+    assert.equal(fnError.range.start.line, 1);
+
+    const parseError = diagnostic("parse.scor");
+    assert.equal(parseError.code, "scorium::eval::include_parse");
+    assert.equal(parseError.source, "broken.scor");
+    assert.equal(parseError.range.start.line, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

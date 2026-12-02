@@ -23,6 +23,10 @@ versions.
 
 ### Fixed
 
+- Diagnostics from included files name the file as it was written relative
+  to the entry document (no longer its absolute path), errors inside a `fn`
+  defined in an included file point at that file instead of the caller's,
+  and `include_parse` points at the syntax error inside the included file.
 - Include containment follows scorium-spec §6: `allowParentTraversal` no
   longer disables the absolute-path and symlink checks, the include root
   stays fixed for nested includes, a `baseDir` of `/` or a relative
