@@ -1,4 +1,5 @@
 import type { BinOp, Comment, Document, Expr, HeaderValue, Item, StrLit, Trivia } from "./ast.ts";
+import { formatFloatLiteral, formatFloatPlain } from "./float-format.ts";
 
 /**
  * Canonical formatter (scorium-spec §4). Output is declared
@@ -220,7 +221,7 @@ class Printer {
         this.out += expr.value.toString();
         break;
       case "float":
-        this.out += formatFloat(expr.value);
+        this.out += formatFloatLiteral(expr.value);
         break;
       case "bool":
         this.out += expr.value ? "true" : "false";
@@ -232,7 +233,7 @@ class Printer {
         this.out += "#" + expr.hex;
         break;
       case "duration":
-        this.out += formatDurationAmount(expr.amount) + expr.unit;
+        this.out += formatFloatPlain(expr.amount) + expr.unit;
         break;
       case "str":
         this.printStrLit(expr.lit);
@@ -302,16 +303,4 @@ function escapeStr(s: string): string {
     else out += c;
   }
   return out;
-}
-
-/** Whole-number floats always print with an explicit decimal point (`1.0`, never `1`) so re-lexing produces a Float again, not an Int -- printing `1` would silently change the value's type. */
-function formatFloat(n: number): string {
-  if (Number.isFinite(n) && Number.isInteger(n)) return n.toFixed(1);
-  return n.toString();
-}
-
-/** Durations don't have the Int/Float ambiguity: `600` and `600.0` both re-lex as the same duration literal, so the shorter form is used for a whole-number amount. */
-function formatDurationAmount(n: number): string {
-  if (Number.isFinite(n) && Number.isInteger(n)) return String(n);
-  return n.toString();
 }

@@ -23,6 +23,9 @@ versions.
 
 ### Fixed
 
+- `fmt` writes floats and duration amounts in plain shortest decimal
+  digits. It used to write exponent forms such as `1e+23` that do not
+  re-parse as numbers.
 - Float and duration values interpolated with `$name`, printed by the CLI,
   and encoded by `eval --json`/`parse --json` use plain shortest decimal
   digits, matching scorium-rs: `1e21` is `1000000000000000000000`, `1e-7`
