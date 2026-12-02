@@ -27,10 +27,23 @@ export interface Trivia {
   blankLineBefore: boolean;
 }
 
+/**
+ * Comments on their own lines after the last item of a block, before the
+ * `}`/`end`/`else`/`elseif` that closes or continues it (scorium-spec §4).
+ * Formatter-only, like `Trivia`.
+ */
+export interface ClosingTrivia {
+  comments: Comment[];
+  /** Was there a blank line before these comments? Ignored when the block has no items. */
+  blankLineBefore: boolean;
+}
+
 export interface Document {
   items: Item[];
   /** Comments left over after the last item (end-of-file trivia). */
   trailing: Comment[];
+  /** Was there a blank line between the last item and `trailing`? */
+  trailingBlankLineBefore?: boolean;
   /** Original source retained for diagnostics and editor/tool integrations. */
   source?: SourceFile;
 }
@@ -80,6 +93,8 @@ export interface NodeDecl extends Spanned {
   name: string;
   header: HeaderValue | null;
   body: Item[];
+  /** Comments before the closing `}`/`end`. */
+  closing?: ClosingTrivia;
   trivia?: Trivia;
 }
 
@@ -87,8 +102,12 @@ export interface IfStmt extends Spanned {
   type: "if";
   cond: Expr;
   thenBody: Item[];
-  elifs: Array<{ cond: Expr; body: Item[] }>;
+  elifs: Array<{ cond: Expr; body: Item[]; closing?: ClosingTrivia }>;
   elseBody: Item[] | null;
+  /** Comments after the last item of the `then` body, before `elseif`/`else`/`end`. */
+  thenClosing?: ClosingTrivia;
+  /** Comments after the last item of the `else` body, before `end`. */
+  elseClosing?: ClosingTrivia;
   trivia?: Trivia;
 }
 
@@ -99,6 +118,8 @@ export interface ForStmt extends Spanned {
   stop: Expr;
   step: Expr | null;
   body: Item[];
+  /** Comments before the closing `}`/`end`. */
+  closing?: ClosingTrivia;
   trivia?: Trivia;
 }
 
@@ -106,6 +127,8 @@ export interface WhileStmt extends Spanned {
   type: "while";
   cond: Expr;
   body: Item[];
+  /** Comments before the closing `}`/`end`. */
+  closing?: ClosingTrivia;
   trivia?: Trivia;
 }
 
@@ -128,6 +151,8 @@ export interface FnDef extends Spanned {
   name: string;
   params: string[];
   body: Item[];
+  /** Comments before the closing `}`/`end`. */
+  closing?: ClosingTrivia;
   trivia?: Trivia;
 }
 

@@ -1,4 +1,4 @@
-import type { BinOp, Comment, Document, Expr, HeaderValue, Item } from "./ast.ts";
+import type { BinOp, ClosingTrivia, Comment, Document, Expr, HeaderValue, Item } from "./ast.ts";
 import { ParseError } from "./errors.ts";
 import { Lexer } from "./lexer.ts";
 import type { Token, TokenKind } from "./token.ts";
@@ -71,22 +71,24 @@ class Parser {
   }
 
   parseDocument(): Document {
-    const { items, trailing } = this.parseItemsAndTrailing(["eof"]);
-    return { items, trailing, source: this.source };
+    const { items, closing } = this.parseBodyUntil(["eof"]);
+    return { items, trailing: closing.comments, trailingBlankLineBefore: closing.blankLineBefore, source: this.source };
   }
 
-  /** Parses items until one of `stops` is next, requiring a newline between consecutive items (matches parseDocument's own top-level rule). Discards any dangling comments right before the stop token (e.g. just before `end`) -- not attached anywhere in this AST, a minor known gap (no fixture exercises it). */
-  private parseBodyUntil(stops: TokenKind[]): Item[] {
-    return this.parseItemsAndTrailing(stops).items;
-  }
-
-  /** Collects leading comments and a blank-line flag before each item, and a trailing same-line comment after it, attaching both as `item.trivia` (scorium-spec §4) -- purely for the formatter; evaluation ignores it. */
-  private parseItemsAndTrailing(stops: TokenKind[]): { items: Item[]; trailing: Comment[] } {
+  /**
+   * Parses items until one of `stops` is next, requiring a newline
+   * between consecutive items. Comments on their own lines right before
+   * the stop token are returned as `closing` so the formatter keeps them.
+   * Collects leading comments and a blank-line flag before each item, and
+   * a trailing same-line comment after it, attaching both as `item.trivia`
+   * (scorium-spec §4) -- purely for the formatter; evaluation ignores it.
+   */
+  private parseBodyUntil(stops: TokenKind[]): { items: Item[]; closing: ClosingTrivia } {
     const items: Item[] = [];
     for (;;) {
       const { leading, blankLineBefore } = this.collectLeadingTrivia();
       const kind = this.peek().kind;
-      if (stops.includes(kind)) return { items, trailing: leading };
+      if (stops.includes(kind)) return { items, closing: { comments: leading, blankLineBefore } };
       if (kind === "eof") {
         this.fail("scorium::parse::unexpected_eof: unexpected end of file inside a block");
       }
@@ -212,31 +214,32 @@ class Parser {
       header = this.parseHeader();
     }
     this.expect("lbrace");
-    const body = this.parseBodyUntil(["rbrace"]);
+    const { items: body, closing } = this.parseBodyUntil(["rbrace"]);
     this.expect("rbrace");
-    return { type: "node", name: nameTok.text, header, body };
+    return { type: "node", name: nameTok.text, header, body, closing };
   }
 
   private parseIf(): Item {
     this.expect("if");
     const cond = this.parseExpr();
     this.expect("then");
-    const thenBody = this.parseBodyUntil(["elseif", "else", "end"]);
-    const elifs: Array<{ cond: Expr; body: Item[] }> = [];
+    const { items: thenBody, closing: thenClosing } = this.parseBodyUntil(["elseif", "else", "end"]);
+    const elifs: Array<{ cond: Expr; body: Item[]; closing?: ClosingTrivia }> = [];
     while (this.peek().kind === "elseif") {
       this.advance();
       const c = this.parseExpr();
       this.expect("then");
-      const body = this.parseBodyUntil(["elseif", "else", "end"]);
-      elifs.push({ cond: c, body });
+      const { items: body, closing } = this.parseBodyUntil(["elseif", "else", "end"]);
+      elifs.push({ cond: c, body, closing });
     }
     let elseBody: Item[] | null = null;
+    let elseClosing: ClosingTrivia | undefined;
     if (this.peek().kind === "else") {
       this.advance();
-      elseBody = this.parseBodyUntil(["end"]);
+      ({ items: elseBody, closing: elseClosing } = this.parseBodyUntil(["end"]));
     }
     this.expect("end");
-    return { type: "if", cond, thenBody, elifs, elseBody };
+    return { type: "if", cond, thenBody, elifs, elseBody, thenClosing, elseClosing };
   }
 
   private parseFor(): Item {
@@ -252,18 +255,18 @@ class Parser {
       step = this.parseExpr();
     }
     this.expect("do");
-    const body = this.parseBodyUntil(["end"]);
+    const { items: body, closing } = this.parseBodyUntil(["end"]);
     this.expect("end");
-    return { type: "for", varName: varTok.text, start, stop, step, body };
+    return { type: "for", varName: varTok.text, start, stop, step, body, closing };
   }
 
   private parseWhile(): Item {
     this.expect("while");
     const cond = this.parseExpr();
     this.expect("do");
-    const body = this.parseBodyUntil(["end"]);
+    const { items: body, closing } = this.parseBodyUntil(["end"]);
     this.expect("end");
-    return { type: "while", cond, body };
+    return { type: "while", cond, body, closing };
   }
 
   private parseFnDef(): Item {
@@ -280,9 +283,9 @@ class Parser {
     }
     this.expect("rparen");
     this.expect("lbrace");
-    const body = this.parseBodyUntil(["rbrace"]);
+    const { items: body, closing } = this.parseBodyUntil(["rbrace"]);
     this.expect("rbrace");
-    return { type: "fndef", name: nameTok.text, params, body };
+    return { type: "fndef", name: nameTok.text, params, body, closing };
   }
 
   /** Assumes `lparen` is the next token (the callee has already been parsed). */

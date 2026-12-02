@@ -49,3 +49,29 @@ test("fmt keeps parentheses around a comparison operand of a comparison", () => 
   assertStable("x = (1 < 2) and true\n", "x = 1 < 2 and true\n");
   assertStable("x = (1 + 2) == 3\n", "x = 1 + 2 == 3\n");
 });
+
+test("fmt drops a blank line at the start of the document or a block", () => {
+  assertStable("\n\nx = 1", "x = 1\n");
+  assertStable("n {\n\n    x = 1\n}\n", "n {\n    x = 1\n}\n");
+  assertStable("if true then\n\n    x = 1\nelse\n\n    y = 2\nend\n", "if true then\n    x = 1\nelse\n    y = 2\nend\n");
+  assertStable("fn f() {\n\n    return 1\n}\n", "fn f() {\n    return 1\n}\n");
+  assertStable("for i = 1, 2 do\n\n    x = i\nend\n", "for i = 1, 2 do\n    x = i\nend\n");
+  assertStable("a = 1\n\nb = 2\n", "a = 1\n\nb = 2\n");
+});
+
+test("fmt keeps comments before a closing brace, end, else and elseif", () => {
+  assertStable("n {\n    x = 1\n    # closing note\n}\n", "n {\n    x = 1\n    # closing note\n}\n");
+  assertStable("if true then\n    x = 1\n    -- last\nend\n", "if true then\n    x = 1\n    # last\nend\n");
+  assertStable(
+    "if a then\n    x = 1\n    # then note\nelseif b then\n    y = 2\n    # elif note\nelse\n    z = 3\n    # else note\nend\n",
+    "if a then\n    x = 1\n    # then note\nelseif b then\n    y = 2\n    # elif note\nelse\n    z = 3\n    # else note\nend\n",
+  );
+  assertStable("fn f() {\n    return 1\n\n    # after\n}\n", "fn f() {\n    return 1\n\n    # after\n}\n");
+  assertStable("while false do\n    # only a comment\nend\n", "while false do\n    # only a comment\nend\n");
+  assertStable("n {\n\n    # only a comment\n}\n", "n {\n    # only a comment\n}\n");
+});
+
+test("fmt keeps a blank line before end-of-document comments", () => {
+  assertStable("x = 1\n\n# tail\n", "x = 1\n\n# tail\n");
+  assertStable("x = 1\n# tail\n", "x = 1\n# tail\n");
+});

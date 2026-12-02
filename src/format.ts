@@ -1,4 +1,4 @@
-import type { BinOp, Comment, Document, Expr, HeaderValue, Item, StrLit, Trivia } from "./ast.ts";
+import type { BinOp, ClosingTrivia, Comment, Document, Expr, HeaderValue, Item, StrLit, Trivia } from "./ast.ts";
 import { formatFloatLiteral, formatFloatPlain } from "./float-format.ts";
 
 /**
@@ -56,8 +56,7 @@ const BINOP_SYMBOL: Record<BinOp, string> = {
 
 export function format(doc: Document, options: FormatOptions = DEFAULT_OPTIONS): string {
   const p = new Printer(options);
-  p.printItems(doc.items, 0);
-  p.printComments(doc.trailing, 0);
+  p.printItems(doc.items, 0, { comments: doc.trailing, blankLineBefore: doc.trailingBlankLineBefore ?? false });
   return p.finish();
 }
 
@@ -78,10 +77,16 @@ class Printer {
     this.out += " ".repeat(depth * this.opts.indentWidth);
   }
 
-  printItems(items: Item[], depth: number): void {
-    for (const item of items) {
+  /**
+   * Prints a block's items, then its closing comments. A blank line from
+   * the source is reproduced between items, never before the first one
+   * (scorium-spec §4: nothing blank directly after `{`, `then`, `do`,
+   * `else`, or at the start of the document).
+   */
+  printItems(items: Item[], depth: number, closing?: ClosingTrivia): void {
+    items.forEach((item, index) => {
       const trivia = item.trivia ?? DEFAULT_TRIVIA;
-      if (trivia.blankLineBefore) this.out += "\n";
+      if (trivia.blankLineBefore && index > 0) this.out += "\n";
       this.printComments(trivia.leading, depth);
       this.indent(depth);
       this.printItemKind(item, depth);
@@ -89,6 +94,10 @@ class Printer {
         this.out += " " + renderComment(trivia.trailing);
       }
       this.out += "\n";
+    });
+    if (closing && closing.comments.length > 0) {
+      if (closing.blankLineBefore && items.length > 0) this.out += "\n";
+      this.printComments(closing.comments, depth);
     }
   }
 
@@ -113,7 +122,7 @@ class Printer {
           this.printHeader(item.header);
         }
         this.out += " {\n";
-        this.printItems(item.body, depth + 1);
+        this.printItems(item.body, depth + 1, item.closing);
         this.indent(depth);
         this.out += "}";
         break;
@@ -130,18 +139,18 @@ class Printer {
         this.out += "if ";
         this.printExprPrec(item.cond, 0);
         this.out += " then\n";
-        this.printItems(item.thenBody, depth + 1);
+        this.printItems(item.thenBody, depth + 1, item.thenClosing);
         for (const elif of item.elifs) {
           this.indent(depth);
           this.out += "elseif ";
           this.printExprPrec(elif.cond, 0);
           this.out += " then\n";
-          this.printItems(elif.body, depth + 1);
+          this.printItems(elif.body, depth + 1, elif.closing);
         }
         if (item.elseBody) {
           this.indent(depth);
           this.out += "else\n";
-          this.printItems(item.elseBody, depth + 1);
+          this.printItems(item.elseBody, depth + 1, item.elseClosing);
         }
         this.indent(depth);
         this.out += "end";
@@ -157,7 +166,7 @@ class Printer {
           this.printExprPrec(item.step, 0);
         }
         this.out += " do\n";
-        this.printItems(item.body, depth + 1);
+        this.printItems(item.body, depth + 1, item.closing);
         this.indent(depth);
         this.out += "end";
         break;
@@ -166,7 +175,7 @@ class Printer {
         this.out += "while ";
         this.printExprPrec(item.cond, 0);
         this.out += " do\n";
-        this.printItems(item.body, depth + 1);
+        this.printItems(item.body, depth + 1, item.closing);
         this.indent(depth);
         this.out += "end";
         break;
@@ -183,7 +192,7 @@ class Printer {
         break;
       case "fndef":
         this.out += "fn " + item.name + "(" + item.params.join(", ") + ") {\n";
-        this.printItems(item.body, depth + 1);
+        this.printItems(item.body, depth + 1, item.closing);
         this.indent(depth);
         this.out += "}";
         break;

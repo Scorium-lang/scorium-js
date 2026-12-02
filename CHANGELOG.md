@@ -23,6 +23,10 @@ versions.
 
 ### Fixed
 
+- `fmt` keeps comments written after the last item of a block, before its
+  `}`, `end`, `else` or `elseif` (they used to be dropped), drops a blank
+  line directly after `{`, `then`, `do` or `else`, and formats a document
+  that starts with blank lines idempotently.
 - `fmt` keeps the parentheses that a unary operand of a unary operator and
   a comparison operand of a comparison need: `- -y` formats to `-(-y)`
   instead of the comment `--y`, and `(1 == 1) == true` keeps its parens.
