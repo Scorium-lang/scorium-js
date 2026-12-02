@@ -164,6 +164,84 @@ type Flow = { kind: "normal" } | { kind: "return"; value: Value; span?: SourceSp
 const NORMAL: Flow = { kind: "normal" };
 
 /**
+ * One piece of trampolined evaluation. A task never calls another task
+ * directly: it yields it to `drive` and receives its result (or its
+ * error) back. Items and any expression containing a call run as tasks,
+ * so Scorium recursion lives on the heap and is bounded only by
+ * `maxFunctionCallDepth`, never by the host stack (scorium-spec §3).
+ * Call-free expressions take the plain recursive path, which syntax
+ * nesting (`maxNestingDepth`) already bounds.
+ */
+type Task<T> = Generator<Task<unknown>, T, unknown>;
+
+function drive<T>(root: Task<T>): T {
+  const stack: Task<unknown>[] = [root];
+  let input: unknown;
+  let pending: { error: unknown } | null = null;
+  for (;;) {
+    const top = stack[stack.length - 1]!;
+    let step: IteratorResult<Task<unknown>, unknown>;
+    try {
+      if (pending) {
+        const { error } = pending;
+        pending = null;
+        step = top.throw(error);
+      } else {
+        step = top.next(input);
+      }
+    } catch (error) {
+      stack.pop();
+      if (stack.length === 0) throw error;
+      pending = { error };
+      continue;
+    }
+    if (step.done) {
+      stack.pop();
+      if (stack.length === 0) return step.value as T;
+      input = step.value;
+    } else {
+      stack.push(step.value);
+      input = undefined;
+    }
+  }
+}
+
+const HAS_CALL = new WeakMap<Expr, boolean>();
+
+/** Whether evaluating `expr` can run a function: only those expressions need a task. */
+function hasCall(expr: Expr): boolean {
+  const cached = HAS_CALL.get(expr);
+  if (cached !== undefined) return cached;
+  let result: boolean;
+  switch (expr.type) {
+    case "call":
+      result = true;
+      break;
+    case "list":
+      result = expr.items.some(hasCall);
+      break;
+    case "unary":
+      result = hasCall(expr.operand);
+      break;
+    case "binary":
+      result = hasCall(expr.left) || hasCall(expr.right);
+      break;
+    case "member":
+      result = hasCall(expr.base);
+      break;
+    default:
+      result = false;
+  }
+  HAS_CALL.set(expr, result);
+  return result;
+}
+
+/** The value of a call-free expression, or `undefined` when `expr` needs `evalExprTask`. Use as `quick(e, ctx) ?? ((yield evalExprTask(e, ctx)) as Value)`. */
+function quick(expr: Expr, ctx: EvalCtx): Value | undefined {
+  return hasCall(expr) ? undefined : evalExpr(expr, ctx);
+}
+
+/**
  * Evaluates the full language core (scorium-spec §1-3, §6) except
  * `script {}` -- see README.md "Current scope".
  */
@@ -188,7 +266,19 @@ export function evaluate(doc: Document, options: EvalOptions = {}): Entry[] {
     limits: sandbox,
     budget: { loopIterationsUsed: 0, callDepth: 0, steps: 0 },
   };
-  const flow = evalItems(doc.items, ctx);
+  let flow: Flow;
+  try {
+    flow = drive(evalItems(doc.items, ctx));
+  } catch (error) {
+    // Defense in depth: no program should reach this, but a host stack
+    // overflow must never escape as a raw RangeError (scorium-spec §3).
+    if (error instanceof RangeError && /call stack/i.test(error.message)) {
+      throw new EvalError(
+        `scorium::eval::call_depth_exceeded: evaluation nested too deeply for the host stack (limit ${ctx.maxFunctionCallDepth})`,
+      );
+    }
+    throw error;
+  }
   if (flow.kind === "return") {
     throw new EvalError("scorium::eval::return_outside_function: `return` is only valid inside a Scorium function", {
       source: ctx.source,
@@ -198,20 +288,100 @@ export function evaluate(doc: Document, options: EvalOptions = {}): Entry[] {
   return ctx.sink;
 }
 
-function evalItems(items: Item[], ctx: EvalCtx): Flow {
-  for (const item of items) {
-    const flow = evalItem(item, ctx);
-    if (flow.kind === "return") return flow;
+/** Runs `items` in order, inside `scope` when given (pushed before, popped after). */
+function* evalItems(items: Item[], ctx: EvalCtx, scope?: Frame): Task<Flow> {
+  if (scope) ctx.locals.push(scope);
+  try {
+    for (const item of items) {
+      // Most items run no function at all; only the others need a task of their own.
+      const flow = evalSimpleItem(item, ctx) ?? ((yield evalItem(item, ctx)) as Flow);
+      if (flow.kind === "return") return flow;
+    }
+    return NORMAL;
+  } finally {
+    if (scope) ctx.locals.pop();
+  }
+}
+
+/**
+ * Runs `body` with a fresh, popped-after block scope (node bodies, if/while
+ * bodies) -- so a `local` declared inside doesn't leak to siblings evaluated
+ * afterward. Needs no task of its own when the body runs no function; use
+ * with `yield*`.
+ */
+function* evalBlock(body: Item[], ctx: EvalCtx): Task<Flow> {
+  const scope: Frame = new Map();
+  return runSimpleBody(body, ctx, scope) ?? ((yield evalItems(body, ctx, scope)) as Flow);
+}
+
+/** Whether `item` is a binding, definition or `return` whose expression runs no function. */
+function isSimpleItem(item: Item): boolean {
+  switch (item.type) {
+    case "vardef":
+    case "local":
+    case "leaf":
+      return !hasCall(item.value);
+    case "return":
+      return item.value === null || !hasCall(item.value);
+    case "fndef":
+      return true;
+    default:
+      return false;
+  }
+}
+
+/** Evaluates a simple item (see `isSimpleItem`) directly, returning null (having done nothing) for any other item. */
+function evalSimpleItem(item: Item, ctx: EvalCtx): Flow | null {
+  if (!isSimpleItem(item)) return null;
+  try {
+    switch (item.type) {
+      case "vardef":
+        ctx.atVars.set(item.name, evalExpr(item.value, ctx));
+        break;
+      case "local":
+        currentFrame(ctx).set(item.name, { value: evalExpr(item.value, ctx), reassignable: true });
+        break;
+      case "leaf":
+        emitLeaf(item.key, evalExpr(item.value, ctx), item.span, ctx);
+        break;
+      case "fndef":
+        ctx.functions.set(item.name, { def: item, source: ctx.source });
+        break;
+      case "return":
+        return { kind: "return", value: item.value ? evalExpr(item.value, ctx) : NIL, span: item.span };
+    }
+  } catch (error) {
+    if (error instanceof ScoriumError && item.span) error.attachContext({ source: ctx.source, span: item.span });
+    throw error;
   }
   return NORMAL;
 }
 
-/** Runs `body` with a fresh, popped-after block scope (node bodies, if/while bodies) -- so a `local` declared inside doesn't leak to siblings evaluated afterward. */
-function evalBlockScoped(body: Item[], ctx: EvalCtx): Flow {
-  ctx.locals.push(new Map());
-  const flow = evalItems(body, ctx);
-  ctx.locals.pop();
-  return flow;
+const SIMPLE_BODY = new WeakMap<Item[], boolean>();
+
+/** Runs a body whose items all run no function (see `evalSimpleItem`) without a task, inside `scope`; null when the body needs a task. */
+function runSimpleBody(items: Item[], ctx: EvalCtx, scope: Frame): Flow | null {
+  let simple = SIMPLE_BODY.get(items);
+  if (simple === undefined) {
+    simple = items.every(isSimpleItem);
+    SIMPLE_BODY.set(items, simple);
+  }
+  if (!simple) return null;
+  ctx.locals.push(scope);
+  try {
+    for (const item of items) {
+      const flow = evalSimpleItem(item, ctx)!;
+      if (flow.kind === "return") return flow;
+    }
+  } finally {
+    ctx.locals.pop();
+  }
+  return NORMAL;
+}
+
+/** A leaf item: reassigns a `local` in reach (scorium-spec §1), or emits the leaf. */
+function emitLeaf(key: string, value: Value, span: SourceSpan | undefined, ctx: EvalCtx): void {
+  if (!setLocalIfExists(ctx, key, value)) ctx.sink.push({ kind: "leaf", key, value, span });
 }
 
 function currentFrame(ctx: EvalCtx): Frame {
@@ -266,9 +436,9 @@ function setLocalIfExists(ctx: EvalCtx, name: string, value: Value): boolean {
   return false;
 }
 
-function evalItem(item: Item, ctx: EvalCtx): Flow {
+function* evalItem(item: Item, ctx: EvalCtx): Task<Flow> {
   try {
-    return evalItemInner(item, ctx);
+    return yield* evalItemInner(item, ctx);
   } catch (error) {
     if (error instanceof ScoriumError && item.span) {
       error.attachContext({ source: ctx.source, span: item.span });
@@ -277,19 +447,18 @@ function evalItem(item: Item, ctx: EvalCtx): Flow {
   }
 }
 
-function evalItemInner(item: Item, ctx: EvalCtx): Flow {
+function* evalItemInner(item: Item, ctx: EvalCtx): Task<Flow> {
   switch (item.type) {
     case "vardef":
-      ctx.atVars.set(item.name, evalExpr(item.value, ctx));
+      ctx.atVars.set(item.name, quick(item.value, ctx) ?? ((yield evalExprTask(item.value, ctx)) as Value));
       return NORMAL;
-    case "local":
-      currentFrame(ctx).set(item.name, { value: evalExpr(item.value, ctx), reassignable: true });
+    case "local": {
+      const value = quick(item.value, ctx) ?? ((yield evalExprTask(item.value, ctx)) as Value);
+      currentFrame(ctx).set(item.name, { value, reassignable: true });
       return NORMAL;
+    }
     case "leaf": {
-      const value = evalExpr(item.value, ctx);
-      if (!setLocalIfExists(ctx, item.key, value)) {
-        ctx.sink.push({ kind: "leaf", key: item.key, value, span: item.span });
-      }
+      emitLeaf(item.key, quick(item.value, ctx) ?? ((yield evalExprTask(item.value, ctx)) as Value), item.span, ctx);
       return NORMAL;
     }
     case "node": {
@@ -298,7 +467,7 @@ function evalItemInner(item: Item, ctx: EvalCtx): Flow {
       ctx.nodeBoundaries.push(ctx.locals.length);
       let flow: Flow;
       try {
-        flow = evalBlockScoped(item.body, { ...ctx, sink: children });
+        flow = yield* evalBlock(item.body, { ...ctx, sink: children });
       } finally {
         ctx.nodeBoundaries.pop();
       }
@@ -315,28 +484,31 @@ function evalItemInner(item: Item, ctx: EvalCtx): Flow {
       // never silently skip it or treat the body as a no-op.
       throw new EvalError("scorium::eval::script_error: script {} execution is not implemented in scorium-js (no Lua VM embedded; see scorium-spec §7, still unapproved)");
     case "include": {
-      const pathVal = evalExpr(item.path, ctx);
+      const pathVal = quick(item.path, ctx) ?? ((yield evalExprTask(item.path, ctx)) as Value);
       if (pathVal.kind !== "string") {
         throw new EvalError(`scorium::eval::type_error: an include path must be a string, found ${pathVal.kind}`);
       }
-      return execInclude(pathVal.value, ctx, item.span);
+      return (yield execInclude(pathVal.value, ctx, item.span)) as Flow;
     }
     case "exprstmt":
-      execCallStmt(item.expr, item.span, ctx);
+      yield execCallStmt(item.expr, item.span, ctx);
       return NORMAL;
     case "if": {
       for (const branch of [{ cond: item.cond, body: item.thenBody }, ...item.elifs]) {
-        if (isTruthy(evalExpr(branch.cond, ctx))) return evalBlockScoped(branch.body, ctx);
+        const cond = quick(branch.cond, ctx) ?? ((yield evalExprTask(branch.cond, ctx)) as Value);
+        if (isTruthy(cond)) return yield* evalBlock(branch.body, ctx);
       }
-      if (item.elseBody) return evalBlockScoped(item.elseBody, ctx);
+      if (item.elseBody) return yield* evalBlock(item.elseBody, ctx);
       return NORMAL;
     }
     case "for": {
-      const start = evalExpr(item.start, ctx);
-      const stop = evalExpr(item.stop, ctx);
-      const step: Value = item.step ? evalExpr(item.step, ctx) : { kind: "int", value: 1n };
+      const start = quick(item.start, ctx) ?? ((yield evalExprTask(item.start, ctx)) as Value);
+      const stop = quick(item.stop, ctx) ?? ((yield evalExprTask(item.stop, ctx)) as Value);
+      const step: Value = item.step
+        ? quick(item.step, ctx) ?? ((yield evalExprTask(item.step, ctx)) as Value)
+        : { kind: "int", value: 1n };
       if (start.kind === "int" && stop.kind === "int" && step.kind === "int") {
-        return execIntFor(item.varName, start.value, stop.value, step.value, item.body, ctx);
+        return yield* execIntFor(item.varName, start.value, stop.value, step.value, item.body, ctx);
       }
       const startN = requireNumber(start);
       const stopN = requireNumber(stop);
@@ -347,21 +519,24 @@ function evalItemInner(item: Item, ctx: EvalCtx): Flow {
         const loopVal: Value = Number.isInteger(i) && i >= I64_MIN_AS_F64 && i < I64_MAX_PLUS_ONE_AS_F64
           ? makeInt(BigInt(i))
           : { kind: "float", value: i };
-        const flow = runLoopBody(item.varName, loopVal, item.body, ctx);
+        const scope: Frame = new Map([[item.varName, { value: loopVal, reassignable: false }]]);
+        const flow = runSimpleBody(item.body, ctx, scope) ?? ((yield evalItems(item.body, ctx, scope)) as Flow);
         if (flow.kind === "return") return flow;
       }
       return NORMAL;
     }
     case "while": {
-      while (isTruthy(evalExpr(item.cond, ctx))) {
+      while (isTruthy(quick(item.cond, ctx) ?? ((yield evalExprTask(item.cond, ctx)) as Value))) {
         checkLoopBudget(ctx);
-        const flow = evalBlockScoped(item.body, ctx);
+        const flow = yield* evalBlock(item.body, ctx);
         if (flow.kind === "return") return flow;
       }
       return NORMAL;
     }
-    case "return":
-      return { kind: "return", value: item.value ? evalExpr(item.value, ctx) : NIL, span: item.span };
+    case "return": {
+      const value = item.value ? quick(item.value, ctx) ?? ((yield evalExprTask(item.value, ctx)) as Value) : NIL;
+      return { kind: "return", value, span: item.span };
+    }
   }
 }
 
@@ -370,27 +545,18 @@ function evalItemInner(item: Item, ctx: EvalCtx): Flow {
  * through a float, so values above 2^53 are visited exactly. The loop ends
  * when the next value would leave the i64 range instead of overflowing.
  */
-function execIntFor(varName: string, start: bigint, stop: bigint, step: bigint, body: Item[], ctx: EvalCtx): Flow {
+function* execIntFor(varName: string, start: bigint, stop: bigint, step: bigint, body: Item[], ctx: EvalCtx): Task<Flow> {
   if (step === 0n) throw new EvalError("scorium::eval::type_error: a `for` step of 0 is invalid");
   for (let i = start; step > 0n ? i <= stop : i >= stop; ) {
     checkLoopBudget(ctx);
-    const flow = runLoopBody(varName, { kind: "int", value: i }, body, ctx);
+    const scope: Frame = new Map([[varName, { value: { kind: "int", value: i }, reassignable: false }]]);
+    const flow = runSimpleBody(body, ctx, scope) ?? ((yield evalItems(body, ctx, scope)) as Flow);
     if (flow.kind === "return") return flow;
     const next = i + step;
     if (next > I64_MAX || next < I64_MIN) break;
     i = next;
   }
   return NORMAL;
-}
-
-/** One loop iteration: binds the (non-reassignable) loop variable in a fresh scope around `body`. */
-function runLoopBody(varName: string, value: Value, body: Item[], ctx: EvalCtx): Flow {
-  ctx.locals.push(new Map([[varName, { value, reassignable: false }]]));
-  try {
-    return evalItems(body, ctx);
-  } finally {
-    ctx.locals.pop();
-  }
 }
 
 /**
@@ -401,17 +567,29 @@ function runLoopBody(varName: string, value: Value, body: Item[], ctx: EvalCtx):
  * and result; anything else (a Scorium `fn` call, whose body already
  * emits its own entries) is just evaluated for its side effect.
  */
-function execCallStmt(expr: Expr, span: SourceSpan | undefined, ctx: EvalCtx): void {
+function* execCallStmt(expr: Expr, span: SourceSpan | undefined, ctx: EvalCtx): Task<void> {
   if (expr.type === "call" && expr.callee.type === "ident" && !ctx.functions.has(expr.callee.name)) {
     const hostFn = ctx.hostFunctions.get(expr.callee.name);
     if (hostFn) {
-      const args = expr.args.map((a) => evalExpr(a, ctx));
+      const args = quickArgs(expr.args, ctx) ?? ((yield evalArgs(expr.args, ctx)) as Value[]);
       const result = callHost(expr.callee.name, hostFn, args, ctx);
       ctx.sink.push({ kind: "hostCall", name: expr.callee.name, args, result, span });
       return;
     }
   }
-  evalExpr(expr, ctx); // side effect only: any entries the callee's body produces land in ctx.sink
+  yield evalExprTask(expr, ctx); // side effect only: any entries the callee's body produces land in ctx.sink
+}
+
+/** Call arguments that run no function, evaluated directly; undefined when one needs a task. */
+function quickArgs(argExprs: Expr[], ctx: EvalCtx): Value[] | undefined {
+  return argExprs.some(hasCall) ? undefined : argExprs.map((arg) => evalExpr(arg, ctx));
+}
+
+/** Evaluates call arguments left to right. */
+function* evalArgs(argExprs: Expr[], ctx: EvalCtx): Task<Value[]> {
+  const values: Value[] = [];
+  for (const arg of argExprs) values.push(quick(arg, ctx) ?? ((yield evalExprTask(arg, ctx)) as Value));
+  return values;
 }
 
 /**
@@ -476,7 +654,7 @@ function includeParseError(pathStr: string, err: unknown, source: SourceFile): E
   return error;
 }
 
-function execIncludeViaResolver(resolver: IncludeResolver, pathStr: string, ctx: EvalCtx, span?: SourceSpan): Flow {
+function* execIncludeViaResolver(resolver: IncludeResolver, pathStr: string, ctx: EvalCtx, span?: SourceSpan): Task<Flow> {
   if (!ctx.includePolicy.enabled) {
     throw new EvalError("scorium::eval::includes_disabled: `include` is disabled by the host application");
   }
@@ -509,12 +687,12 @@ function execIncludeViaResolver(resolver: IncludeResolver, pathStr: string, ctx:
     baseDir: resolved.base,
     includeStack: [...ctx.includeStack, resolved.key],
   };
-  return evalItems(includedDoc.items, childCtx);
+  return (yield evalItems(includedDoc.items, childCtx)) as Flow;
 }
 
-function execInclude(pathStr: string, ctx: EvalCtx, span?: SourceSpan): Flow {
+function* execInclude(pathStr: string, ctx: EvalCtx, span?: SourceSpan): Task<Flow> {
   if (ctx.includeResolver) {
-    return execIncludeViaResolver(ctx.includeResolver, pathStr, ctx, span);
+    return yield* execIncludeViaResolver(ctx.includeResolver, pathStr, ctx, span);
   }
   const resolved = checkIncludePath(pathStr, ctx);
   // Diagnostics name the file the way the user did (relative to the entry's directory when that was
@@ -551,7 +729,7 @@ function execInclude(pathStr: string, ctx: EvalCtx, span?: SourceSpan): Flow {
   };
   // Shares sink/variables/functions by reference and propagates `return`
   // through an include reached from a Scorium function.
-  return evalItems(includedDoc.items, childCtx);
+  return (yield evalItems(includedDoc.items, childCtx)) as Flow;
 }
 
 /** Total for/while iterations allowed across one whole evaluation (scorium-spec §3), not per-loop. */
@@ -648,7 +826,36 @@ function evalExpr(expr: Expr, ctx: EvalCtx): Value {
     case "member":
       return evalMember(expr.base, expr.field, ctx);
     case "call":
-      return evalCall(expr.callee, expr.args, ctx);
+      return drive(evalCall(expr.callee, expr.args, ctx));
+  }
+}
+
+/** `evalExpr` for an expression that contains a call: every sub-expression that can run a function is its own task. */
+function* evalExprTask(expr: Expr, ctx: EvalCtx): Task<Value> {
+  if (!hasCall(expr)) return evalExpr(expr, ctx);
+  switch (expr.type) {
+    case "list": {
+      if (expr.items.length > ctx.limits.maxListItems) checkSize({ kind: "list", value: new Array(expr.items.length) }, ctx);
+      return { kind: "list", value: (yield evalArgs(expr.items, ctx)) as Value[] };
+    }
+    case "unary":
+      return evalUnary(expr.op, (yield evalExprTask(expr.operand, ctx)) as Value);
+    case "binary": {
+      const l = quick(expr.left, ctx) ?? ((yield evalExprTask(expr.left, ctx)) as Value);
+      if (expr.op === "and" && !isTruthy(l)) return l;
+      if (expr.op === "or" && isTruthy(l)) return l;
+      const r = quick(expr.right, ctx) ?? ((yield evalExprTask(expr.right, ctx)) as Value);
+      return expr.op === "and" || expr.op === "or" ? r : binaryValues(expr.op, l, r);
+    }
+    case "member": {
+      // A base containing a call is never a bare identifier, so this is always the no-field error.
+      const baseVal = (yield evalExprTask(expr.base, ctx)) as Value;
+      throw noFieldError(baseVal, expr.field);
+    }
+    case "call":
+      return yield* evalCall(expr.callee, expr.args, ctx);
+    default:
+      return evalExpr(expr, ctx);
   }
 }
 
@@ -663,16 +870,19 @@ function evalMember(base: Expr, field: string, ctx: EvalCtx): Value {
   if (base.type === "ident" && !isBound(ctx, base.name)) {
     return checkSize({ kind: "string", value: `${base.name}.${field}` }, ctx);
   }
-  const baseVal = evalExpr(base, ctx);
-  throw new EvalError(
+  throw noFieldError(evalExpr(base, ctx), field);
+}
+
+function noFieldError(baseVal: Value, field: string): EvalError {
+  return new EvalError(
     `scorium::eval::type_error: ${baseVal.kind} has no field \`${field}\` (only method calls like \`.${field}(...)\` are supported)`,
   );
 }
 
-function evalCall(callee: Expr, argExprs: Expr[], ctx: EvalCtx): Value {
+function* evalCall(callee: Expr, argExprs: Expr[], ctx: EvalCtx): Task<Value> {
   if (callee.type === "member") {
-    const baseVal = evalExpr(callee.base, ctx);
-    const argValues = argExprs.map((a) => evalExpr(a, ctx));
+    const baseVal = quick(callee.base, ctx) ?? ((yield evalExprTask(callee.base, ctx)) as Value);
+    const argValues = quickArgs(argExprs, ctx) ?? ((yield evalArgs(argExprs, ctx)) as Value[]);
     return callMethod(baseVal, callee.field, argValues);
   }
   if (callee.type !== "ident") {
@@ -685,12 +895,12 @@ function evalCall(callee: Expr, argExprs: Expr[], ctx: EvalCtx): Value {
     // map first, falling back to the host registry.
     const hostFn = ctx.hostFunctions.get(callee.name);
     if (hostFn) {
-      return callHost(callee.name, hostFn, argExprs.map((a) => evalExpr(a, ctx)), ctx);
+      return callHost(callee.name, hostFn, quickArgs(argExprs, ctx) ?? ((yield evalArgs(argExprs, ctx)) as Value[]), ctx);
     }
     throw new EvalError(`scorium::eval::unknown_function: unknown function \`${callee.name}\``);
   }
   const fn = defined.def;
-  const argValues = argExprs.map((a) => evalExpr(a, ctx));
+  const argValues = quickArgs(argExprs, ctx) ?? ((yield evalArgs(argExprs, ctx)) as Value[]);
   const frame: Frame = new Map();
   fn.params.forEach((p, i) => frame.set(p, { value: argValues[i] ?? NIL, reassignable: false }));
 
@@ -705,7 +915,7 @@ function evalCall(callee: Expr, argExprs: Expr[], ctx: EvalCtx): Value {
   try {
     // entries the body produces land in the caller's current ctx.sink, same as a for/while body would;
     // errors inside the body point at the file the fn was defined in
-    const flow = evalItems(fn.body, defined.source === ctx.source ? ctx : { ...ctx, source: defined.source });
+    const flow = (yield evalItems(fn.body, defined.source === ctx.source ? ctx : { ...ctx, source: defined.source })) as Flow;
     return flow.kind === "return" ? flow.value : NIL;
   } finally {
     ctx.locals.pop();
@@ -836,8 +1046,11 @@ function evalBinary(op: BinOp, leftExpr: Expr, rightExpr: Expr, ctx: EvalCtx): V
     const l = evalExpr(leftExpr, ctx);
     return isTruthy(l) ? l : evalExpr(rightExpr, ctx);
   }
-  const l = evalExpr(leftExpr, ctx);
-  const r = evalExpr(rightExpr, ctx);
+  return binaryValues(op, evalExpr(leftExpr, ctx), evalExpr(rightExpr, ctx));
+}
+
+/** A non-short-circuit binary operator applied to two evaluated operands. */
+function binaryValues(op: Exclude<BinOp, "and" | "or">, l: Value, r: Value): Value {
   if (op === "eq" || op === "noteq") {
     const eq = valuesEqual(l, r);
     return { kind: "bool", value: op === "eq" ? eq : !eq };

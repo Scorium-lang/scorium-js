@@ -87,3 +87,36 @@ test("a list over the item limit fails; nested items do not add up", () => {
   const host: EvalOptions = { hostFunctions: { big: () => ({ kind: "list", value: [items(4)] }) } };
   assert.equal(codeOf(() => run("x = big()", { maxListItems: 3 }, host)), "scorium::eval::list_size_exceeded");
 });
+
+test("recursion within a large configured call depth does not overflow the host stack", () => {
+  const src = (n: number) =>
+    `fn f(n) {\n    if n == 0 then\n        return 0\n    end\n    return f(n - 1) + 1\n}\nx = f(${n})`;
+  const [entry] = run(src(50_000), { maxFunctionCallDepth: 100_000 });
+  assert.deepEqual(entry?.kind === "leaf" ? entry.value : null, { kind: "int", value: 50_000n });
+  assert.equal(codeOf(() => run(src(300), { maxFunctionCallDepth: 256 })), "scorium::eval::call_depth_exceeded");
+});
+
+test("deep recursion through loops, nodes, lists and calls in arguments stays on the heap", () => {
+  const src = [
+    "fn f(n) {",
+    "    if n == 0 then",
+    "        return [0]",
+    "    end",
+    "    for i = 1, 1 do",
+    "        local r = [f(n - 1), n]",
+    "    end",
+    "    n {",
+    "        while false do",
+    "        end",
+    "    }",
+    "    return [g(f(n - 1))]",
+    "}",
+    "fn g(v) {",
+    "    return v",
+    "}",
+    "x = f(12)",
+  ].join("\n");
+  assert.equal(codeOf(() => run(src, { maxFunctionCallDepth: 100_000 })), undefined);
+  const deep = "fn f(n) {\n    if n == 0 then\n        return 0\n    end\n    local r = [f(n - 1)]\n    return r\n}\nx = f(20000)";
+  assert.equal(codeOf(() => run(deep, { maxFunctionCallDepth: 100_000 })), undefined);
+});

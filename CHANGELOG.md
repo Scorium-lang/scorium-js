@@ -35,6 +35,12 @@ versions.
 
 ### Fixed
 
+- Recursion within the configured `maxFunctionCallDepth` no longer
+  overflows the host stack: the evaluator now keeps Scorium calls, loops
+  and blocks on an explicit heap stack, so `f(5000)` with a depth limit of
+  10,000 works (it failed with `RangeError` at about 1,000 levels). Plain
+  expressions without calls still take a direct path; call-heavy code runs
+  somewhat slower than before.
 - `parse --json` and `eval --json` print exactly one JSON value on failure
   too: the same `ok: false` diagnostics object `check --json` prints
   (tooling contract v1).
