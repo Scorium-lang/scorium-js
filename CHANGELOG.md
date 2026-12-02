@@ -35,6 +35,9 @@ versions.
 
 ### Fixed
 
+- A dotted word whose first part is unbound is one literal string however
+  many dots it has (`a.b.c`, `$name.scor`), as scorium-rs does; it used to
+  be a `type_error`.
 - Recursion within the configured `maxFunctionCallDepth` no longer
   overflows the host stack: the evaluator now keeps Scorium calls, loops
   and blocks on an explicit heap stack, so `f(5000)` with a depth limit of

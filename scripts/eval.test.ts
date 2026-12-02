@@ -205,3 +205,17 @@ test("a host function may return nil explicitly", () => {
   const [leaf] = evaluate(parse("x = f()"), { hostFunctions: { f: () => ({ kind: "nil" }) } });
   assert.deepEqual(leaf?.kind === "leaf" ? leaf.value : null, { kind: "nil" });
 });
+
+test("a dotted word with an unbound first part is one literal string, however many dots", () => {
+  const value = (src: string) => {
+    const entries = evaluate(parse(src));
+    const last = entries[entries.length - 1];
+    return last?.kind === "leaf" ? last.value : null;
+  };
+  assert.deepEqual(value("x = a.b.c"), { kind: "string", value: "a.b.c" });
+  assert.deepEqual(value("x = a-b.c.d"), { kind: "string", value: "a-b.c.d" });
+  assert.deepEqual(value("@f = theme\nx = $f.scor"), { kind: "string", value: "theme.scor" });
+  assert.deepEqual(value("@f = theme\nx = $f.tar.gz"), { kind: "string", value: "theme.tar.gz" });
+  assert.throws(() => evaluate(parse("@a = 1\nx = a.b.c")), { code: "scorium::eval::type_error" });
+  assert.throws(() => evaluate(parse('x = "q".b')), { code: "scorium::eval::type_error" });
+});

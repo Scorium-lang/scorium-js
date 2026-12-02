@@ -867,8 +867,19 @@ function* evalExprTask(expr: Expr, ctx: EvalCtx): Task<Value> {
  * (`.field(...)`) is; see evalCall's member-callee branch.
  */
 function evalMember(base: Expr, field: string, ctx: EvalCtx): Value {
-  if (base.type === "ident" && !isBound(ctx, base.name)) {
-    return checkSize({ kind: "string", value: `${base.name}.${field}` }, ctx);
+  // The whole dotted word is the literal string (scorium-spec §3), however
+  // many dots it has: `a.b.c`, and `$name.scor` after interpolation.
+  const fields = [field];
+  let root = base;
+  while (root.type === "member") {
+    fields.unshift(root.field);
+    root = root.base;
+  }
+  if (root.type === "ident" && !isBound(ctx, root.name)) {
+    return checkSize({ kind: "string", value: `${root.name}.${fields.join(".")}` }, ctx);
+  }
+  if (root.type === "str" && root.lit.kind === "bare") {
+    return checkSize({ kind: "string", value: `${evalBareParts(root.lit.parts, ctx)}.${fields.join(".")}` }, ctx);
   }
   throw noFieldError(evalExpr(base, ctx), field);
 }
