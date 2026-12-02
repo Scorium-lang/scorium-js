@@ -23,6 +23,9 @@ versions.
 
 ### Fixed
 
+- `parse --json` and `eval --json` print exactly one JSON value on failure
+  too: the same `ok: false` diagnostics object `check --json` prints
+  (tooling contract v1).
 - A bare `return` directly before `else` or `elseif` returns Nil instead of
   failing to parse.
 - Comments inside an expression, list or call (`x = 1 + --[[ c ]] 2`,

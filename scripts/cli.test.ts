@@ -236,3 +236,31 @@ test("`scorium check --json` names the included file where an error originated, 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("`parse --json` and `eval --json` print one JSON failure object on errors", () => {
+  const dir = mkdtempSync(join(tmpdir(), "scorium-cli-"));
+  const syntax = join(dir, "syntax.scor");
+  const runtime = join(dir, "runtime.scor");
+  writeFileSync(syntax, "x = (\n");
+  writeFileSync(runtime, "x = 1 / 0\n");
+  try {
+    for (const [command, file, code] of [
+      ["parse", syntax, "scorium::parse::unexpected_token"],
+      ["eval", syntax, "scorium::parse::unexpected_token"],
+      ["eval", runtime, "scorium::eval::division_by_zero"],
+      ["parse", join(dir, "missing.scor"), "scorium::cli::io"],
+      ["eval", join(dir, "missing.scor"), "scorium::cli::io"],
+    ] as const) {
+      const result = run([command, file, "--json"]);
+      assert.equal(result.status, 1, `${command} ${file}`);
+      const output = JSON.parse(result.stdout);
+      assert.equal(output.ok, false);
+      assert.equal(output.language_version, "0.2.1");
+      assert.equal(output.source, file);
+      assert.equal(output.diagnostics.length, 1);
+      assert.equal(output.diagnostics[0].code, code);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

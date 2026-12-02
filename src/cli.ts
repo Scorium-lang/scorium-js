@@ -123,15 +123,7 @@ function runCheck(path: string, json: boolean): number {
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (json) {
-      checkResult(path, false, [{
-        code: "scorium::cli::io",
-        stage: "cli",
-        severity: "error",
-        message,
-        source: path,
-        range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
-        related: [],
-      }]);
+      checkResult(path, false, [ioDiagnostic(path, error)]);
     } else {
       console.error(`error: cannot read ${path}: ${message}`);
     }
@@ -153,8 +145,30 @@ function runCheck(path: string, json: boolean): number {
   }
 }
 
+/** Reads a source for a `--json` command: an unreadable file is reported as the `check --json` failure object. */
+function readSourceForJson(path: string): string | null {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (error) {
+    checkResult(path, false, [ioDiagnostic(path, error)]);
+    return null;
+  }
+}
+
+function ioDiagnostic(path: string, error: unknown): CheckDiagnostic {
+  return {
+    code: "scorium::cli::io",
+    stage: "cli",
+    severity: "error",
+    message: error instanceof Error ? error.message : String(error),
+    source: path,
+    range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
+    related: [],
+  };
+}
+
 function runParse(path: string, json: boolean): number {
-  const text = readSource(path);
+  const text = json ? readSourceForJson(path) : readSource(path);
   if (text === null) return 1;
   try {
     const doc = parse(text, { sourceName: path });
@@ -162,7 +176,9 @@ function runParse(path: string, json: boolean): number {
     console.log(JSON.stringify(output, (_key, value) => (typeof value === "bigint" ? value.toString() : value), 2));
     return 0;
   } catch (error) {
-    reportError(error, path);
+    // Tooling contract: in JSON mode a failure is still exactly one JSON value on stdout.
+    if (json) checkResult(path, false, [errorDiagnostic(error, text, path)]);
+    else reportError(error, path);
     return 1;
   }
 }
@@ -196,7 +212,7 @@ function runFmt(path: string, check: boolean): number {
 }
 
 function runEval(path: string, json: boolean): number {
-  const text = readSource(path);
+  const text = json ? readSourceForJson(path) : readSource(path);
   if (text === null) return 1;
   try {
     const doc = parse(text, { sourceName: path });
@@ -212,7 +228,8 @@ function runEval(path: string, json: boolean): number {
     }
     return 0;
   } catch (error) {
-    reportError(error, path);
+    if (json) checkResult(path, false, [errorDiagnostic(error, text, path)]);
+    else reportError(error, path);
     return 1;
   }
 }
