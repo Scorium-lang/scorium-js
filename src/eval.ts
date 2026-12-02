@@ -13,6 +13,7 @@ export { EvalError };
 /** `include` behavior (scorium-spec §6). Matches scorium-rust's `IncludePolicy` defaults. */
 export interface IncludePolicy {
   enabled: boolean;
+  /** Permits textual `..` components that stay inside the include root. Absolute paths and escapes from the root stay denied. */
   allowParentTraversal: boolean;
 }
 
@@ -123,6 +124,8 @@ interface EvalCtx {
   sink: Entry[];
   /** Where relative `include` paths resolve from -- changes to the included file's own directory inside its evaluation (scorium-rust does the same). */
   baseDir: string;
+  /** The absolute include root every include target must stay inside (scorium-spec §6); fixed for the whole evaluation. */
+  includeRoot: string;
   includePolicy: IncludePolicy;
   includeResolver?: IncludeResolver;
   /** Canonical paths of includes currently in progress, for cycle detection (scorium-spec §3). */
@@ -158,6 +161,7 @@ export function evaluate(doc: Document, options: EvalOptions = {}): Entry[] {
     hostValues: new Map(Object.entries(options.hostValues ?? {})),
     sink: [],
     baseDir: options.baseDir ?? process.cwd(),
+    includeRoot: resolve(options.baseDir ?? process.cwd()),
     includePolicy: { enabled: true, allowParentTraversal: false, ...options.includePolicy },
     includeResolver: options.includeResolver,
     includeStack: [],
@@ -397,36 +401,58 @@ function execCallStmt(expr: Expr, span: SourceSpan | undefined, ctx: EvalCtx): v
 }
 
 /**
- * Path containment (scorium-spec §6): reject a textual `..`/absolute
- * path outright, then -- independently, since a purely relative path
- * can still escape through a symlink -- canonicalize both the include
- * root and the resolved target and require containment. If either
- * canonicalization fails (e.g. the target doesn't exist yet), skip the
- * containment check and let the later read fail with `include_io`
- * instead -- matches scorium-rust's own fallback exactly.
+ * Path containment (scorium-spec §6). An absolute path is always denied;
+ * a textual `..` is denied unless the host allows parent traversal. Then,
+ * whatever the traversal setting, the canonical target (all symlinks
+ * resolved) must lie inside the canonical include root, which is fixed
+ * for the whole evaluation. A target that does not exist yet is checked
+ * through its nearest existing ancestor, so a missing file inside the root
+ * still fails later as `include_io`. Any other canonicalization failure
+ * denies the include (fail closed).
  */
 function checkIncludePath(pathStr: string, ctx: EvalCtx): string {
   if (!ctx.includePolicy.enabled) {
     throw new EvalError("scorium::eval::includes_disabled: `include` is disabled by the host application");
   }
+  const denied = (why: string) =>
+    new EvalError(`scorium::eval::include_path_denied: include path \`${pathStr}\` ${why}`);
+  if (isAbsolute(pathStr)) throw denied("is absolute; include paths must be relative");
   const hasParentTraversal = pathStr.split(/[\\/]/).includes("..");
-  if (!ctx.includePolicy.allowParentTraversal && (isAbsolute(pathStr) || hasParentTraversal)) {
-    throw new EvalError(`scorium::eval::include_path_denied: include path \`${pathStr}\` is not allowed by the host's path policy`);
+  if (!ctx.includePolicy.allowParentTraversal && hasParentTraversal) {
+    throw denied("is not allowed by the host's path policy");
   }
   const resolved = resolve(ctx.baseDir, pathStr);
-  if (!ctx.includePolicy.allowParentTraversal) {
+  let canonicalRoot: string;
+  let canonicalTarget: string;
+  try {
+    canonicalRoot = realpathSync(ctx.includeRoot);
+    canonicalTarget = canonicalOrNearestAncestor(resolved);
+  } catch {
+    throw denied("could not be checked against the include root");
+  }
+  if (!isWithin(canonicalTarget, canonicalRoot)) throw denied("escapes the include root");
+  return resolved;
+}
+
+/** The canonical path of `path`, or of its nearest existing ancestor when it (or a parent directory) does not exist. */
+function canonicalOrNearestAncestor(path: string): string {
+  let current = path;
+  for (;;) {
     try {
-      const canonicalBase = realpathSync(ctx.baseDir);
-      const canonicalTarget = realpathSync(resolved);
-      if (canonicalTarget !== canonicalBase && !canonicalTarget.startsWith(canonicalBase + sep)) {
-        throw new EvalError(`scorium::eval::include_path_denied: include path \`${pathStr}\` escapes the include root`);
-      }
+      return realpathSync(current);
     } catch (err) {
-      if (err instanceof EvalError) throw err;
-      // realpath failed (target doesn't exist yet, dangling symlink, ...) -- fall through to the read, which will raise include_io.
+      const code = (err as NodeJS.ErrnoException).code;
+      const parent = dirname(current);
+      if ((code !== "ENOENT" && code !== "ENOTDIR") || parent === current) throw err;
+      current = parent;
     }
   }
-  return resolved;
+}
+
+/** Whole-component containment: `/srv/app2` is not inside `/srv/app`; a root of `/` contains everything. */
+function isWithin(child: string, root: string): boolean {
+  if (child === root) return true;
+  return child.startsWith(root.endsWith(sep) ? root : root + sep);
 }
 
 function execIncludeViaResolver(resolver: IncludeResolver, pathStr: string, ctx: EvalCtx, span?: SourceSpan): Flow {

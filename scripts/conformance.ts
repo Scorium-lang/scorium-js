@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { parse } from "../src/parser.ts";
 import { evaluate } from "../src/eval.ts";
 import { format } from "../src/format.ts";
@@ -55,6 +55,7 @@ function runFixture(fixture: any): Entry[] {
   const dir = mkdtempSync(join(tmpdir(), "scorium-js-conformance-"));
   try {
     for (const [name, content] of Object.entries(fixture.files)) {
+      mkdirSync(dirname(join(dir, name)), { recursive: true });
       writeFileSync(join(dir, name), content as string);
     }
     const entrySrc = readFileSync(join(dir, fixture.entry), "utf8");

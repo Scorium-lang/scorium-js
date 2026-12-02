@@ -23,6 +23,11 @@ versions.
 
 ### Fixed
 
+- Include containment follows scorium-spec §6: `allowParentTraversal` no
+  longer disables the absolute-path and symlink checks, the include root
+  stays fixed for nested includes, a `baseDir` of `/` or a relative
+  `baseDir` works, a missing target is checked through its nearest existing
+  ancestor, and a root that cannot be canonicalized denies the include.
 - `key = value` inside a node body reassigns only a `local` declared in that
   same body. A local from outside the node is no longer silently updated;
   the item emits a leaf, as in scorium-rs and scorium-spec §1.

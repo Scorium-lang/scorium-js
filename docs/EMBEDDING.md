@@ -242,9 +242,13 @@ const entries = evaluate(document, {
 ```
 
 The defaults enable includes but deny absolute paths, textual `..`
-traversal, and symlink escapes outside `baseDir`. Included files resolve
-their own includes relative to their own directory. Include cycles are
-always detected.
+traversal, and symlink escapes outside `baseDir`. `baseDir` is the include
+root for the whole evaluation: included files resolve their own includes
+relative to their own directory, but every target must stay inside the
+root. `allowParentTraversal: true` only lets `..` move between directories
+inside the root; absolute paths and escapes through `..` or symlinks stay
+denied. A missing file inside the root fails as `include_io`. Include
+cycles are always detected.
 
 Evaluation and includes currently use Node's synchronous filesystem APIs,
 so evaluate on a worker or during configuration loading rather than in a
