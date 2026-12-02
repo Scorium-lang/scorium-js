@@ -251,11 +251,15 @@ class Printer {
         break;
       case "unary":
         this.out += expr.op === "neg" ? "-" : "not ";
-        this.printExprPrec(expr.operand, PREC_UNARY);
+        // A unary or binary operand is always parenthesized, so two unary
+        // operators never touch: `- -y` would print `--y`, a comment.
+        this.printExprPrec(expr.operand, expr.operand.type === "unary" ? PREC_PRIMARY : PREC_UNARY);
         break;
       case "binary": {
         const opPrec = BINOP_PRECEDENCE[expr.op];
-        this.printExprPrec(expr.left, opPrec);
+        // Comparisons are non-associative (`1 < 2 < 3` is a parse error),
+        // so a comparison operand on either side keeps its parentheses.
+        this.printExprPrec(expr.left, opPrec === PREC_COMPARE ? opPrec + 1 : opPrec);
         this.out += " " + BINOP_SYMBOL[expr.op] + " ";
         // Left-associative: the right operand needs strictly higher
         // precedence to preserve an explicitly grouped right-associated

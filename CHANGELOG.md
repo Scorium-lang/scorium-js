@@ -23,6 +23,9 @@ versions.
 
 ### Fixed
 
+- `fmt` keeps the parentheses that a unary operand of a unary operator and
+  a comparison operand of a comparison need: `- -y` formats to `-(-y)`
+  instead of the comment `--y`, and `(1 == 1) == true` keeps its parens.
 - A host function that returns `null` or `undefined` raises
   `scorium::eval::type_error` instead of leaking a non-value into the
   evaluated tree. Return `{ kind: "nil" }` for no value.
