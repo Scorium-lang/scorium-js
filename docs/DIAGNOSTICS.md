@@ -36,6 +36,7 @@ try {
 | `scorium::lex::unterminated_string` | A quoted string has no closing quote. |
 | `scorium::lex::unterminated_comment` | A block comment has no closing `]]`. |
 | `scorium::lex::squeezed_operator` | A binary operator lacks required surrounding spaces. |
+| `scorium::lex::integer_out_of_range` | An integer literal is outside the signed 64-bit range. |
 
 ## Parser (`scorium::parse`)
 

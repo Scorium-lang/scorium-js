@@ -16,6 +16,10 @@ versions.
   `2024-01-15`, `1920x1080`, `10.0.0.1` and `1.5e3` are strings. This also
   means `1-2` is the string `"1-2"`, no longer the integer `-1`; write
   `1 - 2` for arithmetic.
+- An integer literal outside the signed 64-bit range is now the lexer
+  error `scorium::lex::integer_out_of_range` instead of an evaluation-time
+  `arithmetic_overflow`. This includes `-9223372036854775808`; write
+  `-9223372036854775807 - 1`.
 
 ### Fixed
 

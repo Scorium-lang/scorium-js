@@ -67,3 +67,17 @@ test("a leading-dot number is a float or duration", () => {
     ],
   });
 });
+
+test("the largest i64 literal is accepted", () => {
+  assert.deepEqual(leafValue("x = 9223372036854775807"), { kind: "int", value: 9223372036854775807n });
+});
+
+for (const src of ["x = 9223372036854775808", "x = -9223372036854775808", "x = 99999999999999999999999"]) {
+  test(`integer literal outside i64 is rejected: ${src}`, () => {
+    assert.equal(codeOf(() => parse(src)), "scorium::lex::integer_out_of_range");
+  });
+}
+
+test("the i64 minimum is reachable with arithmetic", () => {
+  assert.deepEqual(leafValue("x = -9223372036854775807 - 1"), { kind: "int", value: -9223372036854775808n });
+});

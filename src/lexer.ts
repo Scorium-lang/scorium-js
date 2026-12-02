@@ -20,6 +20,7 @@ export { LexError };
 const INT_RE = /^[0-9]+$/;
 const FLOAT_RE = /^[0-9]*\.[0-9]+$/;
 const DURATION_RE = /^([0-9]+(?:\.[0-9]+)?|\.[0-9]+)(ms|s|m)$/;
+const I64_MAX = 2n ** 63n - 1n;
 
 /** Characters that always end a word: whitespace aside, these are scorium-rs's hard delimiters. */
 const HARD_DELIMS = "()[]{},\"'@=#";
@@ -454,7 +455,15 @@ export class Lexer {
 
     const text = this.src.slice(start, this.pos);
     if (INT_RE.test(text)) {
-      return this.push("int", { intValue: BigInt(text) }, start);
+      const value = BigInt(text);
+      if (value > I64_MAX) {
+        this.fail(
+          `scorium::lex::integer_out_of_range: integer literal ${text} is outside the 64-bit signed integer range`,
+          start,
+          this.pos,
+        );
+      }
+      return this.push("int", { intValue: value }, start);
     }
     if (FLOAT_RE.test(text)) return this.push("float", { floatValue: Number(text) }, start);
     const duration = DURATION_RE.exec(text);
