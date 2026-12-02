@@ -23,6 +23,9 @@ versions.
 
 ### Fixed
 
+- Comments inside an expression, list or call (`x = 1 + --[[ c ]] 2`,
+  `[1, -- c` on one line and `2]` on the next) are skipped instead of
+  failing to parse; `fmt` drops them (scorium-spec §1, §4).
 - `fmt` keeps comments written after the last item of a block, before its
   `}`, `end`, `else` or `elseif` (they used to be dropped), drops a blank
   line directly after `{`, `then`, `do` or `else`, and formats a document

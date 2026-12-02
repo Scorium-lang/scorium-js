@@ -53,7 +53,20 @@ class Parser {
   private advance(): Token {
     return this.tokens[this.i++]!;
   }
+  /** Skips comment tokens. Comments may sit between any two tokens of an expression (scorium-spec §1); only item-level ones are trivia. */
+  private skipComments(): void {
+    while (this.peek().kind === "comment") this.i++;
+  }
+
+  /** The kind of the next non-comment token, without consuming anything. Lets a comment sit before a binary operator or a closing bracket. */
+  private kindAfterComments(): TokenKind {
+    let j = this.i;
+    while (this.tokens[j]!.kind === "comment") j++;
+    return this.tokens[j]!.kind;
+  }
+
   private expect(kind: Token["kind"]): Token {
+    this.skipComments();
     const tok = this.peek();
     if (tok.kind !== kind) {
       this.fail(`scorium::parse::unexpected_token: expected ${kind}, found ${tok.kind} (${JSON.stringify(tok.text)}) at offset ${tok.pos}`, tok);
@@ -292,9 +305,10 @@ class Parser {
   private parseCallArgs(callee: Expr): Expr {
     this.expect("lparen");
     const args: Expr[] = [];
-    if (this.peek().kind !== "rparen") {
+    if (this.kindAfterComments() !== "rparen") {
       args.push(this.parseExpr());
-      while (this.peek().kind === "comma") {
+      while (this.kindAfterComments() === "comma") {
+        this.skipComments();
         this.advance();
         args.push(this.parseExpr());
       }
@@ -319,7 +333,8 @@ class Parser {
 
   private parseOr(): Expr {
     let left = this.parseAnd();
-    while (this.peek().kind === "or") {
+    while (this.kindAfterComments() === "or") {
+      this.skipComments();
       this.advance();
       this.rejectDollarBare(left);
       const right = this.parseAnd();
@@ -331,7 +346,8 @@ class Parser {
 
   private parseAnd(): Expr {
     let left = this.parseCmp();
-    while (this.peek().kind === "and") {
+    while (this.kindAfterComments() === "and") {
+      this.skipComments();
       this.advance();
       this.rejectDollarBare(left);
       const right = this.parseCmp();
@@ -343,8 +359,9 @@ class Parser {
 
   private parseCmp(): Expr {
     let left = this.parseAdd();
-    const op = CMP_OPS[this.peek().kind];
+    const op = CMP_OPS[this.kindAfterComments()];
     if (op) {
+      this.skipComments();
       this.advance();
       this.rejectDollarBare(left);
       const right = this.parseAdd();
@@ -357,8 +374,9 @@ class Parser {
   private parseAdd(): Expr {
     let left = this.parseMul();
     for (;;) {
-      const op = ADD_OPS[this.peek().kind];
+      const op = ADD_OPS[this.kindAfterComments()];
       if (!op) break;
+      this.skipComments();
       this.advance();
       this.rejectDollarBare(left);
       const right = this.parseMul();
@@ -371,8 +389,9 @@ class Parser {
   private parseMul(): Expr {
     let left = this.parseUnary();
     for (;;) {
-      const op = MUL_OPS[this.peek().kind];
+      const op = MUL_OPS[this.kindAfterComments()];
       if (!op) break;
+      this.skipComments();
       this.advance();
       this.rejectDollarBare(left);
       const right = this.parseUnary();
@@ -383,6 +402,7 @@ class Parser {
   }
 
   private parseUnary(): Expr {
+    this.skipComments(); // an operand is required here, so a comment cannot be item trivia
     if (this.peek().kind === "minus") {
       this.advance();
       const operand = this.parseUnary();
@@ -402,13 +422,16 @@ class Parser {
   private parsePrimary(): Expr {
     let expr = this.parseAtom();
     for (;;) {
-      if (this.peek().kind === "dot") {
+      const next = this.kindAfterComments();
+      if (next === "dot") {
+        this.skipComments();
         this.advance();
+        this.skipComments();
         const field = this.expectName("a member name").text;
         expr = { type: "member", base: expr, field };
         continue;
       }
-      if (this.peek().kind === "lparen") {
+      if (next === "lparen") {
         expr = this.parseCallArgs(expr);
         continue;
       }
@@ -468,9 +491,10 @@ class Parser {
   private parseList(): Expr {
     this.expect("lbracket");
     const items: Expr[] = [];
-    if (this.peek().kind !== "rbracket") {
+    if (this.kindAfterComments() !== "rbracket") {
       items.push(this.parseExpr());
-      while (this.peek().kind === "comma") {
+      while (this.kindAfterComments() === "comma") {
+        this.skipComments();
         this.advance();
         items.push(this.parseExpr());
       }
