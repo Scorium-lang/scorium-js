@@ -290,13 +290,33 @@ const entries = evaluate(document, {
   sandbox: {
     maxLoopIterations: 100_000,
     maxFunctionCallDepth: 64,
+    maxEvalSteps: 1_000_000,
+    maxStringBytes: 1024 * 1024,
+    maxListItems: 10_000,
+    maxNestingDepth: 64,
   },
 });
 ```
 
-Defaults are 1,000,000 total loop iterations and 256 nested Scorium
-function calls per evaluation. A limit applies to the whole evaluation,
-including included files and nested blocks.
+| Option | Default | Error |
+| --- | --- | --- |
+| `maxLoopIterations` | 1,000,000 total `for`/`while` iterations | `scorium::eval::loop_budget_exceeded` |
+| `maxFunctionCallDepth` | 256 nested Scorium function calls | `scorium::eval::call_depth_exceeded` |
+| `maxEvalSteps` | 10,000,000 loop iterations plus Scorium and host function calls | `scorium::eval::step_budget_exceeded` |
+| `maxStringBytes` | 16 MiB (UTF-8) for any one string value | `scorium::eval::string_size_exceeded` |
+| `maxListItems` | 1,000,000 items in any one list value | `scorium::eval::list_size_exceeded` |
+| `maxNestingDepth` | 256 levels of syntax nesting | `scorium::parse::nesting_too_deep` |
+
+A limit applies to the whole evaluation, including included files and
+nested blocks. Colour method calls are not steps. Host function results
+count toward the string and list limits.
+
+`maxNestingDepth` in `sandbox` applies to files parsed by `include` (and by
+`load`). For the top-level document pass the same value to the parser:
+`parse(source, { maxNestingDepth: 64 })`. Each node, fn and control-flow
+body, list, call argument list, parenthesized expression, unary operand and
+binary operand opens one level, so deep input is a diagnostic instead of a
+host stack overflow.
 
 There are no script instruction or Lua-memory options because this package
 does not execute `script { }`.

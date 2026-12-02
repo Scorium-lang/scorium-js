@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parse } from "../src/parser.ts";
-import { evaluate } from "../src/eval.ts";
+import { evaluate, type HostFunction } from "../src/eval.ts";
+import type { Value } from "../src/value.ts";
 import { format } from "../src/format.ts";
 import { ScoriumError } from "../src/errors.ts";
 import type { Entry } from "../src/entry.ts";
@@ -29,6 +30,25 @@ const CATEGORIES = ["values", "evaluation", "diagnostics", "sandbox", "schema"];
 let pass = 0;
 let fail = 0;
 
+/**
+ * The fixture-only host function catalog (conformance README, "Script
+ * fixtures"): `capture` returns Nil, `returns_null` returns the host's
+ * null. `capture`'s recorded arguments are only asserted by Lua fixtures,
+ * which this port skips.
+ */
+function fixtureHostFunctions(names: string[]): Record<string, HostFunction> {
+  const catalog: Record<string, HostFunction> = {
+    capture: () => ({ kind: "nil" }),
+    returns_null: () => null as unknown as Value,
+  };
+  const out: Record<string, HostFunction> = {};
+  for (const name of names) {
+    if (!catalog[name]) throw new Error(`unknown fixture host function ${name}`);
+    out[name] = catalog[name];
+  }
+  return out;
+}
+
 /** Runs a fixture's `source`, or its `files`+`entry` (written to a scratch dir so `include` has real files to read), returning the evaluated entries. */
 function runFixture(fixture: any): Entry[] {
   const sandbox = fixture.options
@@ -39,8 +59,13 @@ function runFixture(fixture: any): Entry[] {
         ...(fixture.options.max_function_call_depth === undefined
           ? {}
           : { maxFunctionCallDepth: fixture.options.max_function_call_depth }),
+        ...(fixture.options.max_eval_steps === undefined ? {} : { maxEvalSteps: fixture.options.max_eval_steps }),
+        ...(fixture.options.max_string_bytes === undefined ? {} : { maxStringBytes: fixture.options.max_string_bytes }),
+        ...(fixture.options.max_list_items === undefined ? {} : { maxListItems: fixture.options.max_list_items }),
+        ...(fixture.options.max_nesting_depth === undefined ? {} : { maxNestingDepth: fixture.options.max_nesting_depth }),
       }
     : undefined;
+  const parseOptions = { maxNestingDepth: fixture.options?.max_nesting_depth };
   const includePolicy = fixture.options
     ? {
         ...(fixture.options.includes_enabled === undefined ? {} : { enabled: fixture.options.includes_enabled }),
@@ -49,8 +74,9 @@ function runFixture(fixture: any): Entry[] {
           : { allowParentTraversal: fixture.options.allow_parent_traversal }),
       }
     : undefined;
+  const hostFunctions = fixtureHostFunctions(fixture.options?.host_functions ?? []);
   if (!fixture.files) {
-    return evaluate(parse(fixture.source), { sandbox, includePolicy });
+    return evaluate(parse(fixture.source, parseOptions), { sandbox, includePolicy, hostFunctions });
   }
   const dir = mkdtempSync(join(tmpdir(), "scorium-js-conformance-"));
   try {
@@ -59,7 +85,7 @@ function runFixture(fixture: any): Entry[] {
       writeFileSync(join(dir, name), content as string);
     }
     const entrySrc = readFileSync(join(dir, fixture.entry), "utf8");
-    return evaluate(parse(entrySrc), { baseDir: dir, sandbox, includePolicy });
+    return evaluate(parse(entrySrc, parseOptions), { baseDir: dir, sandbox, includePolicy, hostFunctions });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

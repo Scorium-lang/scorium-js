@@ -30,8 +30,12 @@ evaluates a script body as JavaScript.
 | --- | --- | --- |
 | Total `for`/`while` iterations per evaluation | 1,000,000 | `sandbox.maxLoopIterations` |
 | Nested Scorium function calls | 256 | `sandbox.maxFunctionCallDepth` |
+| Loop iterations plus function calls | 10,000,000 | `sandbox.maxEvalSteps` |
+| UTF-8 bytes in one string value | 16 MiB | `sandbox.maxStringBytes` |
+| Items in one list value | 1,000,000 | `sandbox.maxListItems` |
+| Syntax nesting depth | 256 | `parse(..., { maxNestingDepth })`, `sandbox.maxNestingDepth` for includes |
 
-Both budgets span the whole evaluation. Hosts processing untrusted input
+The budgets span the whole evaluation. Hosts processing untrusted input
 should lower them according to their workload and should also set an input
 size limit before calling `parse`; the package does not impose one.
 

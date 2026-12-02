@@ -30,6 +30,10 @@ sandbox surface to attack: the entire threat model today is the native
   (default 1,000,000), a single budget shared across one whole evaluation.
 - Function-call recursion is bounded by
   `EvalOptions.sandbox.maxFunctionCallDepth` (default 256).
+- Total work is bounded by `maxEvalSteps` (loop iterations plus function
+  calls, default 10,000,000); single values by `maxStringBytes` (16 MiB) and
+  `maxListItems` (1,000,000); syntax nesting by `maxNestingDepth` (256), so
+  deeply nested input is a `scorium::parse::nesting_too_deep` diagnostic.
 - `include` obeys the host's `IncludePolicy`: cycle detection, a default
   ban on `..` parent traversal and absolute paths, and containment checked
   on the *canonicalized* (symlink-resolved) path, not just the textual one

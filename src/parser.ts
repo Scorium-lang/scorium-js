@@ -8,12 +8,22 @@ export { ParseError };
 
 export interface ParseOptions {
   sourceName?: string;
+  /**
+   * Deepest syntax nesting accepted (scorium-spec §6, default 256). Node,
+   * fn and control-flow bodies, lists, call argument lists, parentheses,
+   * unary operands and binary operands each open one level; deeper input
+   * raises `scorium::parse::nesting_too_deep` instead of exhausting the
+   * host stack.
+   */
+  maxNestingDepth?: number;
 }
+
+export const DEFAULT_MAX_NESTING_DEPTH = 256;
 
 export function parse(src: string, options: ParseOptions = {}): Document {
   const source: SourceFile = { name: options.sourceName ?? "<input>", text: src };
   const tokens = new Lexer(src, source.name).tokenize();
-  return new Parser(tokens, source).parseDocument();
+  return new Parser(tokens, source, options.maxNestingDepth ?? DEFAULT_MAX_NESTING_DEPTH).parseDocument();
 }
 
 const CMP_OPS: Partial<Record<TokenKind, BinOp>> = { eqeq: "eq", noteq: "noteq", lt: "lt", gt: "gt", lte: "lte", gte: "gte" };
@@ -27,10 +37,69 @@ const RESERVED_WORDS = new Set<TokenKind>([
 class Parser {
   private readonly tokens: Token[];
   private readonly source: SourceFile;
+  private readonly maxDepth: number;
   private i = 0;
-  constructor(tokens: Token[], source: SourceFile) {
+  /** Levels opened by the constructs currently being parsed (bodies, brackets, unary and right-hand binary operands). */
+  private depth = 0;
+  /** True while inside an expression; the outermost `parseExpr` checks the expression's exact depth when it finishes. */
+  private inExpr = false;
+  /** How many parentheses directly wrap an expression: the AST drops them, but each one is a nesting level. */
+  private readonly parens = new WeakMap<Expr, number>();
+  constructor(tokens: Token[], source: SourceFile, maxDepth: number) {
     this.tokens = tokens;
     this.source = source;
+    this.maxDepth = maxDepth;
+  }
+
+  /** Opens one nesting level around `parse` (scorium-spec §6). */
+  private nested<T>(parse: () => T): T {
+    if (this.depth >= this.maxDepth) this.failTooDeep(this.peek());
+    this.depth++;
+    try {
+      return parse();
+    } finally {
+      this.depth--;
+    }
+  }
+
+  private failTooDeep(token: Token): never {
+    this.fail(`scorium::parse::nesting_too_deep: input is nested more than ${this.maxDepth} levels deep`, token);
+  }
+
+  /**
+   * The exact nesting depth of a finished expression, counted the way
+   * §6 defines it. Needed on top of `nested` because a left-associative
+   * chain (`1 + 2 + 3`) is parsed by a loop: its left operands only turn
+   * out to be nested once the whole chain is known. Iterative, so a long
+   * chain cannot exhaust the stack here either.
+   */
+  private exprDepth(root: Expr): number {
+    let max = 0;
+    const stack: Array<[Expr, number]> = [[root, 0]];
+    while (stack.length > 0) {
+      const [expr, outer] = stack.pop()!;
+      const level = outer + (this.parens.get(expr) ?? 0);
+      if (level > max) max = level;
+      switch (expr.type) {
+        case "list":
+          for (const item of expr.items) stack.push([item, level + 1]);
+          break;
+        case "unary":
+          stack.push([expr.operand, level + 1]);
+          break;
+        case "binary":
+          stack.push([expr.left, level + 1], [expr.right, level + 1]);
+          break;
+        case "member":
+          stack.push([expr.base, level]);
+          break;
+        case "call":
+          stack.push([expr.callee, level]);
+          for (const arg of expr.args) stack.push([arg, level + 1]);
+          break;
+      }
+    }
+    return max;
   }
 
   private fail(message: string, token = this.peek()): never {
@@ -97,6 +166,11 @@ class Parser {
    * (scorium-spec §4) -- purely for the formatter; evaluation ignores it.
    */
   private parseBodyUntil(stops: TokenKind[]): { items: Item[]; closing: ClosingTrivia } {
+    if (stops.includes("eof")) return this.parseItems(stops); // the document itself is level 0
+    return this.nested(() => this.parseItems(stops));
+  }
+
+  private parseItems(stops: TokenKind[]): { items: Item[]; closing: ClosingTrivia } {
     const items: Item[] = [];
     for (;;) {
       const { leading, blankLineBefore } = this.collectLeadingTrivia();
@@ -304,6 +378,10 @@ class Parser {
 
   /** Assumes `lparen` is the next token (the callee has already been parsed). */
   private parseCallArgs(callee: Expr): Expr {
+    return this.nested(() => this.parseCallArgsInner(callee));
+  }
+
+  private parseCallArgsInner(callee: Expr): Expr {
     this.expect("lparen");
     const args: Expr[] = [];
     if (this.kindAfterComments() !== "rparen") {
@@ -329,7 +407,16 @@ class Parser {
   }
 
   private parseExpr(): Expr {
-    return this.parseOr();
+    if (this.inExpr) return this.parseOr();
+    const start = this.peek();
+    this.inExpr = true;
+    try {
+      const expr = this.parseOr();
+      if (this.depth + this.exprDepth(expr) > this.maxDepth) this.failTooDeep(start);
+      return expr;
+    } finally {
+      this.inExpr = false;
+    }
   }
 
   private parseOr(): Expr {
@@ -338,7 +425,7 @@ class Parser {
       this.skipComments();
       this.advance();
       this.rejectDollarBare(left);
-      const right = this.parseAnd();
+      const right = this.nested(() => this.parseAnd());
       this.rejectDollarBare(right);
       left = { type: "binary", op: "or", left, right };
     }
@@ -351,7 +438,7 @@ class Parser {
       this.skipComments();
       this.advance();
       this.rejectDollarBare(left);
-      const right = this.parseCmp();
+      const right = this.nested(() => this.parseCmp());
       this.rejectDollarBare(right);
       left = { type: "binary", op: "and", left, right };
     }
@@ -365,7 +452,7 @@ class Parser {
       this.skipComments();
       this.advance();
       this.rejectDollarBare(left);
-      const right = this.parseAdd();
+      const right = this.nested(() => this.parseAdd());
       this.rejectDollarBare(right);
       left = { type: "binary", op, left, right };
     }
@@ -380,7 +467,7 @@ class Parser {
       this.skipComments();
       this.advance();
       this.rejectDollarBare(left);
-      const right = this.parseMul();
+      const right = this.nested(() => this.parseMul());
       this.rejectDollarBare(right);
       left = { type: "binary", op, left, right };
     }
@@ -395,7 +482,7 @@ class Parser {
       this.skipComments();
       this.advance();
       this.rejectDollarBare(left);
-      const right = this.parseUnary();
+      const right = this.nested(() => this.parseUnary());
       this.rejectDollarBare(right);
       left = { type: "binary", op, left, right };
     }
@@ -406,13 +493,13 @@ class Parser {
     this.skipComments(); // an operand is required here, so a comment cannot be item trivia
     if (this.peek().kind === "minus") {
       this.advance();
-      const operand = this.parseUnary();
+      const operand = this.nested(() => this.parseUnary());
       this.rejectDollarBare(operand);
       return { type: "unary", op: "neg", operand };
     }
     if (this.peek().kind === "not") {
       this.advance();
-      const operand = this.parseUnary();
+      const operand = this.nested(() => this.parseUnary());
       this.rejectDollarBare(operand);
       return { type: "unary", op: "not", operand };
     }
@@ -472,13 +559,15 @@ class Parser {
         this.advance();
         return { type: "ident", name: tok.text };
       case "lbracket":
-        return this.parseList();
-      case "lparen": {
-        this.advance();
-        const inner = this.parseExpr();
-        this.expect("rparen");
-        return inner;
-      }
+        return this.nested(() => this.parseList());
+      case "lparen":
+        return this.nested(() => {
+          this.advance();
+          const inner = this.parseExpr();
+          this.expect("rparen");
+          this.parens.set(inner, (this.parens.get(inner) ?? 0) + 1);
+          return inner;
+        });
       case "at":
         this.fail(
           `scorium::parse::at_in_expression: \`@${this.tokens[this.i + 1]?.text ?? ""}\` only defines a variable on its own line; in an expression use the plain name`,

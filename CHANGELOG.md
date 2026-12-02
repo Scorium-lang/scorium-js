@@ -9,6 +9,18 @@ versions.
 
 ## [Unreleased]
 
+### Added
+
+- New sandbox limits from the next spec version: `maxEvalSteps` (loop
+  iterations plus Scorium and host function calls, default 10,000,000,
+  `scorium::eval::step_budget_exceeded`), `maxStringBytes` (16 MiB of UTF-8
+  per string, `scorium::eval::string_size_exceeded`) and `maxListItems`
+  (1,000,000 items per list, `scorium::eval::list_size_exceeded`).
+- `parse(source, { maxNestingDepth })` (default 256, also
+  `sandbox.maxNestingDepth` for included files): input nested deeper than
+  the limit raises `scorium::parse::nesting_too_deep` instead of a host
+  stack overflow.
+
 ### Changed
 
 - A word that starts with a digit is scanned whole and is a bare string

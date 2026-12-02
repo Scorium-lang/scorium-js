@@ -3,7 +3,7 @@ import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { BinOp, Document, Expr, FnDef, Item, UnOp } from "./ast.ts";
 import type { Entry } from "./entry.ts";
 import { EvalError, ScoriumError } from "./errors.ts";
-import { parse } from "./parser.ts";
+import { DEFAULT_MAX_NESTING_DEPTH, parse } from "./parser.ts";
 import type { SourceFile, SourceSpan } from "./source.ts";
 import { formatFloatPlain } from "./float-format.ts";
 import { durationToString, makeInt, type Value } from "./value.ts";
@@ -58,10 +58,27 @@ export interface IncludeResolver {
  * embedded, so they don't apply yet.
  */
 export interface SandboxOptions {
+  /** Total `for`/`while` iterations per evaluation: `scorium::eval::loop_budget_exceeded`. */
   maxLoopIterations: number;
+  /** Nested Scorium `fn` calls: `scorium::eval::call_depth_exceeded`. */
   maxFunctionCallDepth: number;
+  /** Loop iterations plus Scorium and host function calls per evaluation, includes included: `scorium::eval::step_budget_exceeded`. */
+  maxEvalSteps: number;
+  /** UTF-8 bytes of any one string value produced while evaluating: `scorium::eval::string_size_exceeded`. */
+  maxStringBytes: number;
+  /** Items in any one list value: `scorium::eval::list_size_exceeded`. */
+  maxListItems: number;
+  /** Syntax nesting depth for files parsed by `include` (see `ParseOptions.maxNestingDepth`). */
+  maxNestingDepth: number;
 }
-const DEFAULT_SANDBOX: SandboxOptions = { maxLoopIterations: 1_000_000, maxFunctionCallDepth: 256 };
+const DEFAULT_SANDBOX: SandboxOptions = {
+  maxLoopIterations: 1_000_000,
+  maxFunctionCallDepth: 256,
+  maxEvalSteps: 10_000_000,
+  maxStringBytes: 16 * 1024 * 1024,
+  maxListItems: 1_000_000,
+  maxNestingDepth: DEFAULT_MAX_NESTING_DEPTH,
+};
 
 /**
  * A host function reachable from expressions (`f(a, b)`) exactly like a
@@ -132,6 +149,7 @@ interface EvalCtx {
   includeStack: string[];
   maxLoopIterations: number;
   maxFunctionCallDepth: number;
+  limits: SandboxOptions;
   /**
    * Mutable sandbox counters. A plain object, not top-level EvalCtx
    * fields, so it stays shared by reference through every `{...ctx,
@@ -139,7 +157,7 @@ interface EvalCtx {
    * one counter across the *whole* evaluation (scorium-spec §3), not
    * per-scope.
    */
-  budget: { loopIterationsUsed: number; callDepth: number };
+  budget: { loopIterationsUsed: number; callDepth: number; steps: number };
 }
 
 type Flow = { kind: "normal" } | { kind: "return"; value: Value; span?: SourceSpan };
@@ -167,7 +185,8 @@ export function evaluate(doc: Document, options: EvalOptions = {}): Entry[] {
     includeStack: [],
     maxLoopIterations: sandbox.maxLoopIterations,
     maxFunctionCallDepth: sandbox.maxFunctionCallDepth,
-    budget: { loopIterationsUsed: 0, callDepth: 0 },
+    limits: sandbox,
+    budget: { loopIterationsUsed: 0, callDepth: 0, steps: 0 },
   };
   const flow = evalItems(doc.items, ctx);
   if (flow.kind === "return") {
@@ -387,7 +406,7 @@ function execCallStmt(expr: Expr, span: SourceSpan | undefined, ctx: EvalCtx): v
     const hostFn = ctx.hostFunctions.get(expr.callee.name);
     if (hostFn) {
       const args = expr.args.map((a) => evalExpr(a, ctx));
-      const result = callHost(expr.callee.name, hostFn, args);
+      const result = callHost(expr.callee.name, hostFn, args, ctx);
       ctx.sink.push({ kind: "hostCall", name: expr.callee.name, args, result, span });
       return;
     }
@@ -479,7 +498,7 @@ function execIncludeViaResolver(resolver: IncludeResolver, pathStr: string, ctx:
   }
   let includedDoc: Document;
   try {
-    includedDoc = parse(content, { sourceName: resolved.key });
+    includedDoc = parse(content, { sourceName: resolved.key, maxNestingDepth: ctx.limits.maxNestingDepth });
   } catch (err) {
     throw includeParseError(pathStr, err, { name: resolved.key, text: content });
   }
@@ -519,7 +538,7 @@ function execInclude(pathStr: string, ctx: EvalCtx, span?: SourceSpan): Flow {
   }
   let includedDoc: Document;
   try {
-    includedDoc = parse(content, { sourceName: displayPath });
+    includedDoc = parse(content, { sourceName: displayPath, maxNestingDepth: ctx.limits.maxNestingDepth });
   } catch (err) {
     throw includeParseError(pathStr, err, { name: displayPath, text: content });
   }
@@ -543,6 +562,40 @@ function checkLoopBudget(ctx: EvalCtx): void {
       `scorium::eval::loop_budget_exceeded: loop budget exceeded (${ctx.maxLoopIterations} iterations); this program may not terminate`,
     );
   }
+  checkStep(ctx);
+}
+
+/** One evaluation step (scorium-spec §3): a loop iteration or a Scorium/host function call. `N` steps are allowed; step `N + 1` fails. */
+function checkStep(ctx: EvalCtx): void {
+  ctx.budget.steps++;
+  if (ctx.budget.steps > ctx.limits.maxEvalSteps) {
+    throw new EvalError(
+      `scorium::eval::step_budget_exceeded: evaluation step budget exceeded (${ctx.limits.maxEvalSteps} loop iterations and function calls)`,
+    );
+  }
+}
+
+/** Enforces the string and list size limits on a value produced during evaluation, including inside a host function's list result. */
+function checkSize(value: Value, ctx: EvalCtx): Value {
+  if (value.kind === "string") {
+    const max = ctx.limits.maxStringBytes;
+    // UTF-8 needs at most 3 bytes per UTF-16 unit, so short strings skip the byte count.
+    if (value.value.length * 3 > max && Buffer.byteLength(value.value, "utf8") > max) {
+      throw new EvalError(`scorium::eval::string_size_exceeded: a string value is longer than ${max} UTF-8 bytes`);
+    }
+  } else if (value.kind === "list") {
+    if (value.value.length > ctx.limits.maxListItems) {
+      throw new EvalError(`scorium::eval::list_size_exceeded: a list value has more than ${ctx.limits.maxListItems} items`);
+    }
+  }
+  return value;
+}
+
+/** `checkSize` over a whole host-supplied value tree (host results are not built through `evalExpr`). */
+function checkSizeDeep(value: Value, ctx: EvalCtx): Value {
+  checkSize(value, ctx);
+  if (value.kind === "list") for (const item of value.value) checkSizeDeep(item, ctx);
+  return value;
 }
 
 function requireNumber(v: Value): number {
@@ -562,8 +615,8 @@ function evalExpr(expr: Expr, ctx: EvalCtx): Value {
     case "nil":
       return NIL;
     case "str":
-      if (expr.lit.kind === "quoted") return { kind: "string", value: expr.lit.text };
-      return { kind: "string", value: evalBareParts(expr.lit.parts, ctx) };
+      if (expr.lit.kind === "quoted") return checkSize({ kind: "string", value: expr.lit.text }, ctx);
+      return checkSize({ kind: "string", value: evalBareParts(expr.lit.parts, ctx) }, ctx);
     case "color":
       return parseColor(expr.hex);
     case "duration":
@@ -572,6 +625,7 @@ function evalExpr(expr: Expr, ctx: EvalCtx): Value {
       }
       return { kind: "duration", amount: expr.amount, unit: expr.unit };
     case "list":
+      if (expr.items.length > ctx.limits.maxListItems) checkSize({ kind: "list", value: new Array(expr.items.length) }, ctx);
       return { kind: "list", value: expr.items.map((e) => evalExpr(e, ctx)) };
     case "ident": {
       // §1 resolution, all five steps: local/param/loop-var,
@@ -585,7 +639,7 @@ function evalExpr(expr: Expr, ctx: EvalCtx): Value {
       if (sibling !== undefined) return sibling;
       const host = ctx.hostValues.get(expr.name);
       if (host !== undefined) return host;
-      return { kind: "string", value: expr.name };
+      return checkSize({ kind: "string", value: expr.name }, ctx);
     }
     case "unary":
       return evalUnary(expr.op, evalExpr(expr.operand, ctx));
@@ -607,7 +661,7 @@ function evalExpr(expr: Expr, ctx: EvalCtx): Value {
  */
 function evalMember(base: Expr, field: string, ctx: EvalCtx): Value {
   if (base.type === "ident" && !isBound(ctx, base.name)) {
-    return { kind: "string", value: `${base.name}.${field}` };
+    return checkSize({ kind: "string", value: `${base.name}.${field}` }, ctx);
   }
   const baseVal = evalExpr(base, ctx);
   throw new EvalError(
@@ -631,7 +685,7 @@ function evalCall(callee: Expr, argExprs: Expr[], ctx: EvalCtx): Value {
     // map first, falling back to the host registry.
     const hostFn = ctx.hostFunctions.get(callee.name);
     if (hostFn) {
-      return callHost(callee.name, hostFn, argExprs.map((a) => evalExpr(a, ctx)));
+      return callHost(callee.name, hostFn, argExprs.map((a) => evalExpr(a, ctx)), ctx);
     }
     throw new EvalError(`scorium::eval::unknown_function: unknown function \`${callee.name}\``);
   }
@@ -640,6 +694,7 @@ function evalCall(callee: Expr, argExprs: Expr[], ctx: EvalCtx): Value {
   const frame: Frame = new Map();
   fn.params.forEach((p, i) => frame.set(p, { value: argValues[i] ?? NIL, reassignable: false }));
 
+  checkStep(ctx);
   ctx.budget.callDepth++;
   if (ctx.budget.callDepth > ctx.maxFunctionCallDepth) {
     throw new EvalError(
@@ -664,7 +719,8 @@ function evalCall(callee: Expr, argExprs: Expr[], ctx: EvalCtx): Value {
  * of `null` or `undefined` (scorium-spec §6): a host function must return
  * a Scorium value, `{ kind: "nil" }` included.
  */
-function callHost(name: string, hostFn: HostFunction, args: Value[]): Value {
+function callHost(name: string, hostFn: HostFunction, args: Value[], ctx: EvalCtx): Value {
+  checkStep(ctx);
   let result: Value | null | undefined;
   try {
     result = hostFn(args);
@@ -674,7 +730,7 @@ function callHost(name: string, hostFn: HostFunction, args: Value[]): Value {
   if (result === null || result === undefined) {
     throw new EvalError(`scorium::eval::type_error: host function \`${name}\` returned ${String(result)}, not a Scorium value`);
   }
-  return result;
+  return checkSizeDeep(result, ctx);
 }
 
 const COLOR_METHODS = new Set(["darken", "lighten", "alpha"]);

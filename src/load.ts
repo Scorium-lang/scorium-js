@@ -24,7 +24,7 @@ export function load(path: string, options: EvalOptions = {}): LoadedScorium {
 /** Parse and evaluate in-memory source while retaining its diagnostic name. */
 export function loadSource(source: string, options: LoadSourceOptions = {}): LoadedScorium {
   const { sourceName = "<inline>", ...evalOptions } = options;
-  const document = parse(source, { sourceName });
+  const document = parse(source, { sourceName, maxNestingDepth: evalOptions.sandbox?.maxNestingDepth });
   const entries = evaluate(document, evalOptions);
   return { document, entries };
 }

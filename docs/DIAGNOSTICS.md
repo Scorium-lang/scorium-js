@@ -46,6 +46,7 @@ try {
 | `scorium::parse::at_in_expression` | `@name` appears in an expression; use `name`. |
 | `scorium::parse::dollar_in_expression` | `$name` appears as an expression operand; use `name`. |
 | `scorium::parse::unexpected_eof` | Input ended before a construct was complete. |
+| `scorium::parse::nesting_too_deep` | Constructs are nested deeper than `maxNestingDepth`. |
 
 `scorium::parse::reserved_word` is part of the language code catalog. The
 current JS parser generally reaches `unexpected_token` first for this case;
@@ -69,6 +70,9 @@ aligning that edge case remains implementation work.
 | `scorium::eval::script_error` | Script execution was requested; this package has no Lua VM. |
 | `scorium::eval::loop_budget_exceeded` | The evaluation exceeded its loop budget. |
 | `scorium::eval::call_depth_exceeded` | Scorium function nesting exceeded its limit. |
+| `scorium::eval::step_budget_exceeded` | Loop iterations plus function calls exceeded the step budget. |
+| `scorium::eval::string_size_exceeded` | A string value is longer than `maxStringBytes` UTF-8 bytes. |
+| `scorium::eval::list_size_exceeded` | A list value has more than `maxListItems` items. |
 
 ## Schema (`scorium::schema`)
 
