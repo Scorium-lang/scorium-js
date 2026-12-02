@@ -88,6 +88,8 @@ export interface EvalOptions {
 
 const I64_MIN_AS_F64 = -9223372036854775808.0;
 const I64_MAX_PLUS_ONE_AS_F64 = 9223372036854775808.0;
+const I64_MIN = -(2n ** 63n);
+const I64_MAX = 2n ** 63n - 1n;
 const NIL: Value = { kind: "nil" };
 
 /**
@@ -290,16 +292,22 @@ function evalItemInner(item: Item, ctx: EvalCtx): Flow {
       return NORMAL;
     }
     case "for": {
-      const startN = requireNumber(evalExpr(item.start, ctx));
-      const stopN = requireNumber(evalExpr(item.stop, ctx));
-      const stepN = item.step ? requireNumber(evalExpr(item.step, ctx)) : 1;
+      const start = evalExpr(item.start, ctx);
+      const stop = evalExpr(item.stop, ctx);
+      const step: Value = item.step ? evalExpr(item.step, ctx) : { kind: "int", value: 1n };
+      if (start.kind === "int" && stop.kind === "int" && step.kind === "int") {
+        return execIntFor(item.varName, start.value, stop.value, step.value, item.body, ctx);
+      }
+      const startN = requireNumber(start);
+      const stopN = requireNumber(stop);
+      const stepN = requireNumber(step);
       if (stepN === 0) throw new EvalError("scorium::eval::type_error: a `for` step of 0 is invalid");
       for (let i = startN; stepN > 0 ? i <= stopN : i >= stopN; i += stepN) {
         checkLoopBudget(ctx);
-        const loopVal: Value = Number.isInteger(i) ? makeInt(BigInt(i)) : { kind: "float", value: i };
-        ctx.locals.push(new Map([[item.varName, { value: loopVal, reassignable: false }]]));
-        const flow = evalItems(item.body, ctx);
-        ctx.locals.pop();
+        const loopVal: Value = Number.isInteger(i) && i >= I64_MIN_AS_F64 && i < I64_MAX_PLUS_ONE_AS_F64
+          ? makeInt(BigInt(i))
+          : { kind: "float", value: i };
+        const flow = runLoopBody(item.varName, loopVal, item.body, ctx);
         if (flow.kind === "return") return flow;
       }
       return NORMAL;
@@ -314,6 +322,34 @@ function evalItemInner(item: Item, ctx: EvalCtx): Flow {
     }
     case "return":
       return { kind: "return", value: item.value ? evalExpr(item.value, ctx) : NIL, span: item.span };
+  }
+}
+
+/**
+ * An all-Int `for` loop (scorium-spec §3): exact `bigint` stepping, never
+ * through a float, so values above 2^53 are visited exactly. The loop ends
+ * when the next value would leave the i64 range instead of overflowing.
+ */
+function execIntFor(varName: string, start: bigint, stop: bigint, step: bigint, body: Item[], ctx: EvalCtx): Flow {
+  if (step === 0n) throw new EvalError("scorium::eval::type_error: a `for` step of 0 is invalid");
+  for (let i = start; step > 0n ? i <= stop : i >= stop; ) {
+    checkLoopBudget(ctx);
+    const flow = runLoopBody(varName, { kind: "int", value: i }, body, ctx);
+    if (flow.kind === "return") return flow;
+    const next = i + step;
+    if (next > I64_MAX || next < I64_MIN) break;
+    i = next;
+  }
+  return NORMAL;
+}
+
+/** One loop iteration: binds the (non-reassignable) loop variable in a fresh scope around `body`. */
+function runLoopBody(varName: string, value: Value, body: Item[], ctx: EvalCtx): Flow {
+  ctx.locals.push(new Map([[varName, { value, reassignable: false }]]));
+  try {
+    return evalItems(body, ctx);
+  } finally {
+    ctx.locals.pop();
   }
 }
 

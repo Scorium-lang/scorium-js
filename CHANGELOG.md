@@ -23,6 +23,10 @@ versions.
 
 ### Fixed
 
+- A `for` loop whose start, stop and step are all Int steps in exact
+  integers, so values above 2^53 are visited exactly, and it ends instead
+  of raising `arithmetic_overflow` when the next value would leave the
+  64-bit range.
 - `$name` interpolation also finds host values registered through
   `hostValues`, after locals and `@`-variables, as scorium-rs does.
 - `darken`, `lighten` and `alpha` treat a NaN amount as `0` instead of

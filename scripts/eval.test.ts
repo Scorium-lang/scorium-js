@@ -152,3 +152,39 @@ test("$name interpolation prefers locals and @-variables over host values", () =
     ],
   );
 });
+
+function leafInts(src: string): bigint[] {
+  return evaluate(parse(src)).map((e) => {
+    if (e.kind !== "leaf" || e.value.kind !== "int") throw new Error("expected Int leaves");
+    return e.value.value;
+  });
+}
+
+test("an all-Int for loop steps in exact integers above 2^53", () => {
+  assert.deepEqual(leafInts("for i = 9007199254740993, 9007199254740993 do\n    x = i\nend"), [9007199254740993n]);
+  assert.deepEqual(leafInts("for i = 9007199254740993, 9007199254740997, 2 do\n    x = i\nend"), [
+    9007199254740993n,
+    9007199254740995n,
+    9007199254740997n,
+  ]);
+});
+
+test("an all-Int for loop ends before the next value would overflow", () => {
+  assert.deepEqual(leafInts("for i = 9223372036854775806, 9223372036854775807 do\n    x = i\nend"), [
+    9223372036854775806n,
+    9223372036854775807n,
+  ]);
+  assert.deepEqual(leafInts("for i = -9223372036854775807, -9223372036854775807 - 1, -1 do\n    x = i\nend"), [
+    -9223372036854775807n,
+    -9223372036854775808n,
+  ]);
+});
+
+test("a for loop with a Float bound still yields Int for whole values", () => {
+  const values = evaluate(parse("for i = 1, 2, 0.5 do\n    x = i\nend")).map((e) => (e.kind === "leaf" ? e.value : null));
+  assert.deepEqual(values, [
+    { kind: "int", value: 1n },
+    { kind: "float", value: 1.5 },
+    { kind: "int", value: 2n },
+  ]);
+});
