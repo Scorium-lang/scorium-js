@@ -722,8 +722,24 @@ function ordering(l: Value, r: Value): number | undefined | "incomparable" {
     const o = compareIntFloat(r.value, l.value);
     return o === undefined ? undefined : -o;
   }
-  if (l.kind === "string" && r.kind === "string") return l.value < r.value ? -1 : l.value > r.value ? 1 : 0;
+  if (l.kind === "string" && r.kind === "string") return compareCodePoints(l.value, r.value);
   return "incomparable";
+}
+
+/** Orders strings by Unicode code point (the same order as their UTF-8 bytes), never by UTF-16 code unit (scorium-spec §2). */
+function compareCodePoints(a: string, b: string): number {
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    const ca = a.codePointAt(i)!;
+    const cb = b.codePointAt(j)!;
+    if (ca !== cb) return ca < cb ? -1 : 1;
+    i += ca > 0xffff ? 2 : 1;
+    j += cb > 0xffff ? 2 : 1;
+  }
+  if (i < a.length) return 1;
+  if (j < b.length) return -1;
+  return 0;
 }
 
 function compare(op: "lt" | "gt" | "lte" | "gte", l: Value, r: Value): boolean {

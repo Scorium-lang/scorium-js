@@ -23,6 +23,9 @@ versions.
 
 ### Fixed
 
+- String `<`, `>`, `<=`, `>=` compare Unicode code points instead of UTF-16
+  code units, so characters outside the Basic Multilingual Plane sort as in
+  every other implementation.
 - `fmt` writes floats and duration amounts in plain shortest decimal
   digits. It used to write exponent forms such as `1e+23` that do not
   re-parse as numbers.

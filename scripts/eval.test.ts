@@ -108,3 +108,17 @@ test("includeResolver cycle is scorium::eval::include_cycle", () => {
     (error) => error instanceof EvalError && error.code === "scorium::eval::include_cycle",
   );
 });
+
+test("string ordering compares Unicode code points, not UTF-16 units", () => {
+  const value = (src: string) => {
+    const [leaf] = evaluate(parse(src));
+    return leaf?.kind === "leaf" ? leaf.value : undefined;
+  };
+  // U+1F600 is above U+FB00, but its UTF-16 lead surrogate (0xD83D) sorts below 0xFB00.
+  assert.deepEqual(value('x = "😀" > "ﬀ"'), { kind: "bool", value: true });
+  assert.deepEqual(value('x = "ﬀ" < "😀"'), { kind: "bool", value: true });
+  assert.deepEqual(value('x = "a😀" < "a😁"'), { kind: "bool", value: true });
+  assert.deepEqual(value('x = "ab" < "abc"'), { kind: "bool", value: true });
+  assert.deepEqual(value('x = "b" > "abc"'), { kind: "bool", value: true });
+  assert.deepEqual(value('x = "😀" <= "😀"'), { kind: "bool", value: true });
+});
